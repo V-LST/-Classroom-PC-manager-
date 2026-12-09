@@ -1,0 +1,3 @@
+cd /d "C:\Users\kadzu\Downloads\ClassroomPCManager_CS"
+dotnet publish "StudentAgent\StudentAgent.csproj" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o "Release"
+dotnet publish "TeacherAdmin\TeacherAdmin.csproj" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o "Release"
