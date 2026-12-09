@@ -324,27 +324,39 @@ namespace TeacherAdmin
 
         private const string GuideTextRu =
 @"МОЖНО ЛИ БЕЗ ИНТЕРНЕТА?
-Да! Если ПК в одной локальной сети (один роутер, коммутатор, Wi-Fi или LAN-кабель между двумя ПК), интернет НЕ нужен. Программы находят друг друга сами за 1-5 секунд по UDP (55555/55559) и работают на максимальной скорости.
+Да! Если ПК в одной локальной сети (роутер, коммутатор, Wi-Fi или прямой LAN-кабель между двумя ПК), интернет НЕ нужен. Программы находят друг друга сами за 1–5 секунд по UDP (порты 55555/55559) и работают на максимальной скорости.
 
-ЧЕМ ОТЛИЧАЮТСЯ 3 СПОСОБА ЧЕРЕЗ ИНТЕРНЕТ (когда ПК в разных городах/сетях):
+ЧЕМ ОТЛИЧАЮТСЯ 3 СПОСОБА ЧЕРЕЗ ИНТЕРНЕТ (когда ПК в разных сетях/городах):
+
 1) VPN (Radmin VPN / Tailscale / ZeroTier) — САМЫЙ ПРОСТОЙ:
-   Создаёт виртуальную локальную сеть. Сервер и настройка роутера не нужны, но VPN нужно поставить на каждый ПК. У ученика в «🌐 Интернет» -> «1) Прямой адрес» введите VPN_IP_учителя:55557.
-2) Прямой белый IP + проброс порта — САМЫЙ БЫСТРЫЙ:
-   Без посредников и доп. программ, но у учителя нужен белый IP и доступ к роутеру (пробросьте TCP 55557 -> IP учителя:55557). У ученика введите Внешний_IP:55557.
-3) Relay-сервер (VPS) — САМЫЙ УНИВЕРСАЛЬНЫЙ:
-   Не нужен ни белый IP, ни VPN, ни доступ к роутерам. Запустите relay_server.py на любом VPS (TCP 55558) и введите адрес VPS:55558, ID класса и пароль у учителя и учеников.";
+   Создаёт виртуальную локальную сеть поверх интернета. Сервер и настройка роутера не нужны, но VPN нужно установить на каждый ПК.
+   Настройка: у ученика в «🌐 Интернет» -> «1) Прямой адрес учителя» введите VPN_IP_учителя:55557.
+
+2) Прямой белый IP + проброс порта (Port Forwarding) — САМЫЙ БЫСТРЫЙ:
+   Работает напрямую без посредников и доп. программ, но у учителя должен быть статический «белый» IP и доступ к настройкам роутера.
+   Настройка: пробросьте на роутере TCP порт 55557 -> локальный IP учителя:55557. У ученика в «🌐 Интернет» -> «1) Прямой адрес учителя» введите Внешний_IP:55557.
+
+3) Relay-сервер (на VPS или встроенный) — САМЫЙ УНИВЕРСАЛЬНЫЙ:
+   Не нужен ни VPN, ни доступ к роутерам учеников. Запустите relay_server.py на любом VPS (откройте TCP порт 55558) либо включите встроенный Relay у учителя (если у учителя белый IP и открыт порт 55558).
+   Настройка: введите адрес Сервера:55558, ID класса и пароль у учителя и учеников (поле «1) Прямой адрес» у ученика оставьте ПУСТЫМ!).";
 
         private const string GuideTextEn =
 @"CAN IT WORK WITHOUT INTERNET?
-Yes! In the same LAN (router, switch, Wi-Fi or direct LAN cable), NO internet is needed. Teacher & Student discover each other automatically via UDP (55555/55559).
+Yes! If PCs are in the same local network (router, switch, Wi-Fi, or direct LAN cable between two PCs), NO internet is needed. Programs discover each other automatically in 1–5 seconds via UDP (ports 55555/55559) and work at full speed.
 
-3 INTERNET CONNECTION METHODS (DIFFERENCES):
+HOW THE 3 INTERNET METHODS DIFFER (when PCs are in different networks/cities):
+
 1) VPN (Radmin VPN / Tailscale / ZeroTier) — EASIEST:
-   No router setup or server needed, just install VPN on all PCs and enter TeacherVPN_IP:55557 in Student -> Internet -> Direct Address.
+   Creates a virtual LAN over the internet. No server or router configuration needed, but VPN software must be installed on every PC.
+   Setup: on Student open «🌐 Internet» -> «1) Direct Teacher Address» and enter TeacherVPN_IP:55557.
+
 2) Direct Public IP + Port Forwarding — FASTEST:
-   Zero overhead, requires static public IP on Teacher's router (forward TCP 55557 -> Teacher PC:55557).
-3) Cloud Relay Server (VPS) — MOST UNIVERSAL:
-   No public IP, no VPN, no router config needed. Run relay_server.py on any VPS (TCP 55558) and enter VPS_IP:55558, Class ID, and Password on both sides.";
+   Direct connection with zero overhead and no extra apps, but Teacher must have a static public IP and router access.
+   Setup: forward TCP port 55557 -> TeacherLocal_IP:55557 on Teacher's router. On Student open «🌐 Internet» -> «1) Direct Teacher Address» and enter Public_IP:55557.
+
+3) Relay Server (VPS or Embedded) — MOST UNIVERSAL:
+   No VPN or student router setup needed. Run relay_server.py on any VPS (open TCP port 55558), or start Embedded Relay on Teacher PC (if Teacher has a public IP with port 55558 open).
+   Setup: enter Server_IP:55558, Class ID, and Password on both Teacher and Student (leave «1) Direct Address» on Student EMPTY!).";
 
         private const string RelayPyScript = "import json,uuid,socket,threading\nHOST,PORT='0.0.0.0',55558\nlock,teachers,pending=threading.Lock(),{},{}\ndef pipe(a,b):\n try:\n  while True:\n   d=a.recv(65536)\n   if not d:break\n   b.sendall(d)\n except:pass\n finally:\n  for s in(a,b):\n   try:s.close()\n   except:pass\ndef handle(s,a):\n try:\n  buf=b''\n  while b'\\n'not in buf:\n   c=s.recv(1024)\n   if not c:s.close();return\n   buf+=c\n  l,rest=buf.split(b'\\n',1)\n  info=json.loads(l.decode());r,rm,sc=info.get('role'),str(info.get('room','class1')),str(info.get('secret',''))\n  if r=='teacher':\n   with lock:teachers[(rm,sc)]=s\n   while s.recv(1024):pass\n  elif r=='student':\n   with lock:ts=teachers.get((rm,sc))\n   if not ts:s.sendall(b'{\"ok\":false}\\n');s.close();return\n   cid=uuid.uuid4().hex[:12];ev=threading.Event()\n   with lock:pending[cid]=[s,ev,None]\n   s.sendall(b'{\"ok\":true}\\n')\n   ts.sendall((json.dumps({'event':'student','conn_id':cid,'uid':info.get('uid',cid),'name':info.get('name','PC'),'ip':info.get('ip',a[0])})+'\\n').encode())\n   if not ev.wait(15):s.close();return\n   with lock:td=pending.pop(cid,[None,None,None])[2]\n   if not td:s.close();return\n   s.sendall(b'{\"go\":true}\\n')\n   if rest:td.sendall(rest)\n   threading.Thread(target=pipe,args=(s,td),daemon=True).start();threading.Thread(target=pipe,args=(td,s),daemon=True).start()\n  elif r=='teacher_attach':\n   with lock:\n    e=pending.get(info.get('conn_id'))\n    if e:e[2]=s;e[1].set()\n except:s.close()\nsrv=socket.socket();srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);srv.bind((HOST,PORT));srv.listen(100)\nwhile True:c,a=srv.accept();threading.Thread(target=handle,args=(c,a),daemon=True).start()\n";
     }

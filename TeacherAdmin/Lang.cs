@@ -101,7 +101,15 @@ namespace TeacherAdmin
             ["WrongPw"] = ("Неверный пароль!", "Wrong password!"),
             ["ThemeToLight"] = ("☀️ Переключить на светлую тему", "☀️ Switch to Light Theme"),
             ["ThemeToDark"] = ("🌙 Переключить на тёмную тему", "🌙 Switch to Dark Theme"),
-            ["LangBtnSys"] = ("🌐 Сменить язык (RU / EN)", "🌐 Switch Language (RU / EN)")
+            ["LangBtnSys"] = ("🌐 Сменить язык (RU / EN)", "🌐 Switch Language (RU / EN)"),
+            ["NetModeLan"] = ("📡 LAN", "📡 LAN"),
+            ["NetModeInt"] = ("🌐 Интернет", "🌐 Internet"),
+            ["NetQuickTitle"] = ("🌐 Подключение: LAN / Интернет", "🌐 Connection Mode: LAN / Internet"),
+            ["NetLanOnly"] = ("📡 Только LAN (без интернета)", "📡 LAN Only (No Internet)"),
+            ["NetLanAndInt"] = ("🌐 LAN + Интернет (Relay активен)", "🌐 LAN + Internet (Relay Active)"),
+            ["NetCopyCfg"] = ("📋 Скопировать данные для ученика", "📋 Copy Settings for Student"),
+            ["StartRelay"] = ("▶ Запустить встроенный Relay", "▶ Start Embedded Relay"),
+            ["StopRelay"] = ("⏹ Остановить встроенный Relay", "⏹ Stop Embedded Relay")
         };
 
         public static string T(string key) =>

@@ -128,7 +128,7 @@ namespace StudentAgent
     {
         public const string AppName = "Classroom PC Manager";
         public const string AppShort = "CPC Manager";
-        public const string AppVersion = "3.0.2";
+        public const string AppVersion = "3.0.3";
         public const int UdpPort = 55555;
         public const int TcpPort = 55556;
         public const int TeacherRevPort = 55557;
@@ -886,7 +886,7 @@ namespace StudentAgent
             _quickWin = new Window
             {
                 Title = $"{Lang.T("QuickTitle")} — {Program.AppShort}",
-                Width = 480, Height = 510, ResizeMode = ResizeMode.NoResize, Topmost = true,
+                Width = 480, Height = 550, ResizeMode = ResizeMode.NoResize, Topmost = true,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
                 Background = BrushFromHex("#0f172a"), Foreground = Brushes.White, Icon = GetAppIconSource()
             };
@@ -921,6 +921,7 @@ namespace StudentAgent
             grid.Children.Add(MakeBtn(Lang.T("BtnLeave"), "#475569", () => SendStudentSignal("leave", Lang.T("TxtLeave"), true), new Thickness(3)));
             grid.Children.Add(MakeBtn(Lang.T("BtnReset"), "#334155", () => SendStudentSignal("clear", "", false), new Thickness(3)));
             topBody.Children.Add(grid);
+            topBody.Children.Add(MakeBtn(Lang.T("SendFileBtn"), "#0284c7", ChooseAndSendFile, new Thickness(3, 6, 3, 2)));
             DockPanel.SetDock(topBody, Dock.Top); dp.Children.Add(topBody);
 
             _quickChatBox = new TextBox

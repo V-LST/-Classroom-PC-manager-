@@ -260,7 +260,7 @@ namespace TeacherAdmin
     {
         public const string AppName = "Classroom PC Manager";
         public const string AppShort = "CPC Manager";
-        public const string AppVersion = "3.0.2";
+        public const string AppVersion = "3.0.3";
         public const int UdpPort = 55555;
         public const int TcpPort = 55556;
         public const int TeacherRevPort = 55557;

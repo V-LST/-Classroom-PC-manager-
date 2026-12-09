@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -30,7 +31,7 @@ namespace TeacherAdmin
         private SolidColorBrush BrdCol => BrushHex(IsDark ? "#334155" : "#cbd5e1");
 
         private readonly List<Border> _toolGroups = new();
-        private Button _themeBtn = null!, _langBtn = null!;
+        private Button _themeBtn = null!, _langBtn = null!, _netBtn = null!;
         private Border _profBox = null!, _fullBar = null!;
         private TextBlock _profTitleLbl = null!, _leftTitleLbl = null!, _logTitleLbl = null!;
 
@@ -60,6 +61,28 @@ namespace TeacherAdmin
             var b = new Border { Background = BgCard, CornerRadius = new CornerRadius(6), Padding = new Thickness(3), Margin = new Thickness(0, 0, 6, 0), Child = sp };
             _toolGroups.Add(b);
             return b;
+        }
+
+        private static void ApplyModernButtonStyle()
+        {
+            var btnStyle = new Style(typeof(Button));
+            var tpl = new ControlTemplate(typeof(Button));
+            var bd = new FrameworkElementFactory(typeof(Border));
+            bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Button.BackgroundProperty));
+            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
+            bd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Button.PaddingProperty));
+            var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            cp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+            bd.AppendChild(cp);
+            tpl.VisualTree = bd;
+            var trgH = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+            trgH.Setters.Add(new Setter(UIElement.OpacityProperty, 0.85));
+            var trgP = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
+            trgP.Setters.Add(new Setter(UIElement.OpacityProperty, 0.70));
+            tpl.Triggers.Add(trgH); tpl.Triggers.Add(trgP);
+            btnStyle.Setters.Add(new Setter(Control.TemplateProperty, tpl));
+            Application.Current.Resources[typeof(Button)] = btnStyle;
         }
 
         private string? AskText(string title, string prompt, string init = "", bool secret = false)
@@ -124,6 +147,48 @@ namespace TeacherAdmin
             if (_setWin != null && _setWin.IsVisible) { _setWin.Close(); OpenSettingsWindow(3); }
         }
 
+        private void RefreshNetBtnState()
+        {
+            bool netActive = _relay.IsRunning || !string.IsNullOrWhiteSpace(_set.relay_server);
+            _netBtn.Content = netActive ? Lang.T("NetModeInt") : Lang.T("NetModeLan");
+            _netBtn.Background = BrushHex(netActive ? "#059669" : "#0284c7");
+        }
+
+        private void OpenNetModePopup()
+        {
+            var w = new Window { Title = Lang.T("NetQuickTitle"), Width = 470, Height = 300, ResizeMode = ResizeMode.NoResize, Owner = MainWindow, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = BgWin, Foreground = FgText };
+            var sp = new StackPanel { Margin = new Thickness(16) };
+            bool netActive = _relay.IsRunning || !string.IsNullOrWhiteSpace(_set.relay_server);
+            sp.Children.Add(Lbl(netActive ? Lang.T("NetLanAndInt") : Lang.T("NetLanOnly"), false, true, 14));
+
+            string localIp = GetLocalIps().FirstOrDefault() ?? "127.0.0.1";
+            var ipInfo = Lbl($"LAN IP: {localIp}   |   Public IP: ...", true, false, 12);
+            ipInfo.Margin = new Thickness(0, 6, 0, 12);
+            sp.Children.Add(ipInfo);
+            string pubIp = "";
+            _ = Task.Run(async () => { try { using var h = new HttpClient(); pubIp = (await h.GetStringAsync("https://api.ipify.org")).Trim(); RunOnUi(() => { if (w.IsVisible) ipInfo.Text = $"LAN IP: {localIp}   |   Public IP: {pubIp}"; }); } catch { } });
+
+            var rBtn = Btn(_relay.IsRunning ? $"{Lang.T("StopRelay")} (:{Program.RelayPort})" : $"{Lang.T("StartRelay")} (:{Program.RelayPort})", _relay.IsRunning ? "#dc2626" : "#2563eb", () =>
+            {
+                if (_relay.IsRunning) _relay.Stop();
+                else if (!_relay.Start(Program.RelayPort, out string err)) MessageBox.Show(err);
+                RefreshNetBtnState();
+                w.Close();
+                OpenNetModePopup();
+            }, new Thickness(0, 0, 0, 8));
+            sp.Children.Add(rBtn);
+
+            sp.Children.Add(Btn(Lang.T("NetCopyCfg"), "#16a34a", () =>
+            {
+                string addr = !string.IsNullOrWhiteSpace(_set.relay_server) ? $"Relay: {_set.relay_server} | Room: {_set.relay_room}" : $"Direct IP: {(string.IsNullOrEmpty(pubIp) ? localIp : pubIp)}:55557";
+                Clipboard.SetText(addr);
+                MessageBox.Show(addr);
+            }, new Thickness(0, 0, 0, 8)));
+
+            sp.Children.Add(Btn(Lang.T("Settings") + " -> " + Lang.T("TabNet"), "#334155", () => { w.Close(); OpenSettingsWindow(0); }));
+            w.Content = sp; w.ShowDialog();
+        }
+
         private void ApplyTheme()
         {
             MainWindow.Title = $"{Program.AppName} — {Lang.T("RoleTeacher")} (v{Program.AppVersion})";
@@ -148,6 +213,7 @@ namespace TeacherAdmin
             _langBtn.Content = $"🌐 {Lang.Current.ToUpper()}";
             foreach (var g in _toolGroups) g.Background = BgCard;
 
+            RefreshNetBtnState();
             RefreshFavoritesBar();
             RebuildPcList();
             RebuildGrid();
@@ -155,6 +221,7 @@ namespace TeacherAdmin
 
         private void BuildUi()
         {
+            ApplyModernButtonStyle();
             _toolGroups.Clear();
             _rootDock = new DockPanel();
 
@@ -163,7 +230,10 @@ namespace TeacherAdmin
             var r1Left = new StackPanel { Orientation = Orientation.Horizontal };
             _leftToggleBtn = Btn(_leftVisible ? Lang.T("WinHide") : Lang.T("WinShow"), "#334155", ToggleLeftPanel, new Thickness(0, 0, 6, 0));
             r1Left.Children.Add(_leftToggleBtn);
+
+            _netBtn = Btn(Lang.T("NetModeLan"), "#0284c7", OpenNetModePopup);
             r1Left.Children.Add(ToolGroup(
+                _netBtn,
                 Btn(Lang.T("Find"), "#2563eb", () => Task.Run(() => ScanLan(false))),
                 Btn(Lang.T("Ip"), "#334155", AddManualIp)
             ));
@@ -367,6 +437,13 @@ namespace TeacherAdmin
 
         private void ToggleLogPanel() { _logVisible = !_logVisible; _logPanel.Visibility = _logVisible ? Visibility.Visible : Visibility.Collapsed; }
 
+        private void AttachDynamicContextMenu(FrameworkElement el, RemotePC pc)
+        {
+            var cm = new ContextMenu();
+            el.ContextMenu = cm;
+            el.ContextMenuOpening += (_, _) => PopulatePcContextMenu(cm, pc);
+        }
+
         private void RebuildPcList()
         {
             _pcListPanel.Children.Clear();
@@ -379,7 +456,8 @@ namespace TeacherAdmin
                 pc.SideStatusLbl = new TextBlock { Text = "⚪", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
                 DockPanel.SetDock(pc.SideStatusLbl, Dock.Right);
                 dp.Children.Add(pc.SideStatusLbl); dp.Children.Add(chk);
-                row.Child = dp; row.ContextMenu = BuildPcContextMenu(pc);
+                row.Child = dp;
+                AttachDynamicContextMenu(row, pc);
                 _pcListPanel.Children.Add(row);
             }
             UpdateCardStatuses();
@@ -413,7 +491,8 @@ namespace TeacherAdmin
                     pc.PreviewImg = new Image { Stretch = Stretch.Uniform };
                     imgBox.Children.Add(pc.PreviewPlaceholder); imgBox.Children.Add(pc.PreviewImg);
                     imgBox.MouseLeftButtonDown += (_, e) => { if (e.ClickCount == 2) { ExitWallMode(); OpenFullscreen(pc); } };
-                    dp.Children.Add(imgBox); tile.Child = dp; tile.ContextMenu = BuildPcContextMenu(pc);
+                    dp.Children.Add(imgBox); tile.Child = dp;
+                    AttachDynamicContextMenu(tile, pc);
                     pc.FrameDirty = true; _wallGrid.Children.Add(tile);
                 }
                 UpdateCardStatuses(); return;
@@ -449,7 +528,9 @@ namespace TeacherAdmin
                     pc.StatusLbl = new TextBlock { FontSize = 11.5, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 10, 0) };
                     pc.AlertLbl = new TextBlock { Foreground = BrushHex("#d97706"), FontSize = 11.5, FontWeight = FontWeights.Bold };
                     stRow.Children.Add(pc.StatusLbl); stRow.Children.Add(pc.AlertLbl); info.Children.Add(stRow); dp.Children.Add(info);
-                    card.Child = dp; card.ContextMenu = BuildPcContextMenu(pc); pc.FrameDirty = true; _listPanel.Children.Add(card);
+                    card.Child = dp;
+                    AttachDynamicContextMenu(card, pc);
+                    pc.FrameDirty = true; _listPanel.Children.Add(card);
                 }
             }
             else
@@ -477,22 +558,29 @@ namespace TeacherAdmin
                     var bot = new DockPanel();
                     var del = Btn("🗑️", "#334155", () => RemovePc(pc.Key)); DockPanel.SetDock(del, Dock.Right); bot.Children.Add(del);
                     bot.Children.Add(Btn(Lang.T("ControlBtn"), "#2563eb", () => OpenFullscreen(pc)));
-                    bot.Children.Add(Btn(Lang.T("MenuBtn"), "#334155", () => { card.ContextMenu!.IsOpen = true; }));
+                    bot.Children.Add(Btn(Lang.T("MenuBtn"), "#334155", () => { PopulatePcContextMenu(card.ContextMenu!, pc); card.ContextMenu!.PlacementTarget = card; card.ContextMenu!.IsOpen = true; }));
                     pc.LockBtn = Btn("🔒", "#dc2626", () => ToggleSingleLock(pc)); bot.Children.Add(pc.LockBtn);
                     bot.Children.Add(Btn("💬", "#2563eb", () => SendIndividualMessage(pc)));
                     sp.Children.Add(bot);
-                    card.Child = sp; card.ContextMenu = BuildPcContextMenu(pc); pc.FrameDirty = true; _gridPanel.Children.Add(card);
+                    card.Child = sp;
+                    AttachDynamicContextMenu(card, pc);
+                    pc.FrameDirty = true; _gridPanel.Children.Add(card);
                 }
             }
             UpdateCardStatuses();
         }
 
-        private ContextMenu BuildPcContextMenu(RemotePC pc)
+        private void PopulatePcContextMenu(ContextMenu cm, RemotePC pc)
         {
-            var cm = new ContextMenu();
+            cm.Items.Clear();
             void Add(string txt, Action act) { var mi = new MenuItem { Header = txt }; mi.Click += (_, _) => act(); cm.Items.Add(mi); }
-            if (pc.Alert != null) Add($"{Lang.T("AcceptStatus")} ({pc.Alert.text})", () => ClearStudentAlert(pc));
-            else if (pc.Connected) Add(Lang.T("ResetStatus"), () => ClearStudentAlert(pc));
+
+            if (pc.Alert != null)
+            {
+                Add($"{Lang.T("AcceptStatus")} ({pc.Alert.text})", () => ClearStudentAlert(pc));
+                cm.Items.Add(new Separator());
+            }
+
             Add($"{Lang.T("DirectMsg")} ({pc.DisplayName})", () => SendIndividualMessage(pc));
             Add(Lang.T("Rename"), () => RenamePc(pc));
             cm.Items.Add(new Separator());
@@ -516,7 +604,6 @@ namespace TeacherAdmin
             Add(Lang.T("UpdAgent"), () => { if (pc.Connected) _ = SendCmdAsync(pc, new { cmd = "update_github" }); });
             Add(Lang.T("PowerMenu"), () => MassPowerMenu(new[] { pc }));
             Add(Lang.T("RemovePc"), () => RemovePc(pc.Key));
-            return cm;
         }
 
         private void UpdateCardStatuses()
