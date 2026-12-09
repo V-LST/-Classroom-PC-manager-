@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
@@ -157,7 +158,7 @@ namespace StudentAgent
             }
 
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            _ = new StudentApp(args.Contains("--tray") || !string.IsNullOrEmpty(sendFile), sendFile);
+            _ = new StudentApp(true, sendFile);
             app.Run();
         }
     }
