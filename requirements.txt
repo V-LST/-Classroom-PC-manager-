@@ -1,5 +1,0 @@
-pillow
-mss
-pyautogui
-customtkinter
-pyinstaller
