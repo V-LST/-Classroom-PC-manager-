@@ -17,6 +17,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -44,6 +45,7 @@ namespace TeacherAdmin
 
     public class SettingsModel
     {
+        public string lang { get; set; } = "ru";
         public string teacher_pw_hash { get; set; } = "";
         public string global_unlock_pw_hash { get; set; } = "";
         public string net_secret { get; set; } = "";
@@ -131,12 +133,9 @@ namespace TeacherAdmin
 
         public RemotePC(string key, string ip, string name = "PC", string? customName = null, string uid = "", string pwHash = "")
         {
-            Key = key ?? "";
-            Ip = ip ?? "";
+            Key = key ?? ""; Ip = ip ?? "";
             Name = string.IsNullOrWhiteSpace(name) ? "PC" : name;
-            CustomName = customName;
-            Uid = uid ?? "";
-            UnlockPwHash = pwHash ?? "";
+            CustomName = customName; Uid = uid ?? ""; UnlockPwHash = pwHash ?? "";
         }
     }
 
@@ -154,15 +153,12 @@ namespace TeacherAdmin
 
         public bool Start(int port, out string err)
         {
-            err = "";
-            if (_running) return true;
+            err = ""; if (_running) return true;
             try
             {
-                _srv = new TcpListener(IPAddress.Any, port);
-                _srv.Start();
-                _running = true;
+                _srv = new TcpListener(IPAddress.Any, port); _srv.Start(); _running = true;
                 Task.Run(AcceptLoop);
-                _log($"Встроенный Relay-сервер запущен на порту {port}.");
+                _log($"Relay server started on port {port}.");
                 return true;
             }
             catch (Exception ex) { err = ex.Message; return false; }
@@ -173,13 +169,8 @@ namespace TeacherAdmin
             _running = false;
             try { _srv?.Stop(); } catch { }
             _srv = null;
-            lock (_lk)
-            {
-                foreach (var t in _teachers.Values) try { t.Close(); } catch { }
-                _teachers.Clear();
-                _pending.Clear();
-            }
-            _log("Встроенный Relay-сервер остановлен.");
+            lock (_lk) { foreach (var t in _teachers.Values) try { t.Close(); } catch { } _teachers.Clear(); _pending.Clear(); }
+            _log("Relay server stopped.");
         }
 
         private async Task AcceptLoop()
@@ -229,8 +220,7 @@ namespace TeacherAdmin
 
                     string notify = JsonSerializer.Serialize(new
                     {
-                        @event = "student",
-                        conn_id = cid,
+                        @event = "student", conn_id = cid,
                         uid = root.TryGetProperty("uid", out var u) ? u.GetString() ?? cid : cid,
                         name = root.TryGetProperty("name", out var n) ? n.GetString() ?? "Student" : "Student",
                         ip = root.TryGetProperty("ip", out var i) ? i.GetString() ?? "Internet" : "Internet"
@@ -250,15 +240,7 @@ namespace TeacherAdmin
                 {
                     string cid = root.GetProperty("conn_id").GetString() ?? "";
                     bool ok = false;
-                    lock (_lk)
-                    {
-                        if (_pending.TryGetValue(cid, out var ent))
-                        {
-                            _pending[cid] = (ent.student, ent.ev, sock);
-                            ent.ev.Set();
-                            ok = true;
-                        }
-                    }
+                    lock (_lk) { if (_pending.TryGetValue(cid, out var ent)) { _pending[cid] = (ent.student, ent.ev, sock); ent.ev.Set(); ok = true; } }
                     if (!ok) sock.Close();
                 }
             }
@@ -278,7 +260,7 @@ namespace TeacherAdmin
     {
         public const string AppName = "Classroom PC Manager";
         public const string AppShort = "CPC Manager";
-        public const string AppVersion = "3.0.1";
+        public const string AppVersion = "3.0.2";
         public const int UdpPort = 55555;
         public const int TcpPort = 55556;
         public const int TeacherRevPort = 55557;
@@ -296,27 +278,21 @@ namespace TeacherAdmin
                 if (!created)
                 {
                     var h = Native.FindWindow(null, $"{AppName} — Учитель (v{AppVersion})");
+                    if (h == IntPtr.Zero) h = Native.FindWindow(null, $"{AppName} — Teacher (v{AppVersion})");
                     if (h != IntPtr.Zero) { Native.ShowWindow(h, 9); Native.SetForegroundWindow(h); }
-                    else MessageBox.Show($"{AppName} уже запущен!", AppShort);
+                    else MessageBox.Show($"{AppName} is already running!", AppShort);
                     return;
                 }
 
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                app.DispatcherUnhandledException += (_, e) =>
-                {
-                    ReportCrash(e.Exception);
-                    e.Handled = true;
-                };
+                app.DispatcherUnhandledException += (_, e) => { ReportCrash(e.Exception); e.Handled = true; };
 
                 var teacher = new TeacherApp();
                 app.MainWindow = teacher.MainWindow;
                 app.ShutdownMode = ShutdownMode.OnMainWindowClose;
                 app.Run(teacher.MainWindow);
             }
-            catch (Exception ex)
-            {
-                ReportCrash(ex);
-            }
+            catch (Exception ex) { ReportCrash(ex); }
         }
 
         private static void ReportCrash(Exception ex)
@@ -328,7 +304,7 @@ namespace TeacherAdmin
                 File.WriteAllText(Path.Combine(dir, "crash_teacher.log"), $"[{DateTime.Now}]\n{ex}");
             }
             catch { }
-            MessageBox.Show($"Ошибка программы учителя:\n\n{ex.Message}", AppShort, MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"Error:\n\n{ex.Message}", AppShort, MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -342,6 +318,7 @@ namespace TeacherAdmin
         private List<FavItem> _favs = new();
         private readonly ConcurrentDictionary<string, RemotePC> _pcs = new();
         private readonly List<StudentMsgItem> _messages = new();
+        private readonly List<string> _logHistory = new();
         private int _unreadAlerts;
 
         private readonly EmbeddedRelayServer _relay;
@@ -398,6 +375,8 @@ namespace TeacherAdmin
             _recvDir = Path.Combine(_dataDir, "ReceivedFromStudents");
 
             _set = LoadJson(_setPath, new SettingsModel());
+            Lang.Current = _set.lang == "en" ? "en" : "ru";
+
             _prof = LoadJson(_profPath, new ProfilesFileModel());
             if (_prof.profiles == null || _prof.profiles.Count == 0) _prof.profiles = new() { ["По умолчанию"] = new() };
             if (string.IsNullOrEmpty(_prof.active) || !_prof.profiles.ContainsKey(_prof.active)) _prof.active = _prof.profiles.Keys.First();
@@ -405,20 +384,20 @@ namespace TeacherAdmin
 
             _relay = new EmbeddedRelayServer(Log);
 
+            MainWindow = new Window
+            {
+                Width = Math.Min(1340, SystemParameters.PrimaryScreenWidth - 60),
+                Height = Math.Min(840, SystemParameters.PrimaryScreenHeight - 80),
+                MinWidth = 940, MinHeight = 600,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                Icon = GetAppIconSource()
+            };
+
             if (!string.IsNullOrEmpty(_set.teacher_pw_hash))
             {
                 if (!PromptTeacherLogin()) Environment.Exit(0);
             }
 
-            MainWindow = new Window
-            {
-                Title = $"{Program.AppName} — Учитель (v{Program.AppVersion})",
-                Width = Math.Min(1340, SystemParameters.PrimaryScreenWidth - 60),
-                Height = Math.Min(840, SystemParameters.PrimaryScreenHeight - 80),
-                MinWidth = 940, MinHeight = 600,
-                WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                Background = BrushHex("#0f172a"), Foreground = Brushes.White
-            };
             MainWindow.KeyDown += (_, e) => { if (e.Key == Key.Escape && _wallFullscreen) ExitWallMode(); };
             MainWindow.Closing += (_, _) => OnClose();
 
@@ -427,13 +406,28 @@ namespace TeacherAdmin
             RefreshProfileCombo();
             RefreshFavoritesBar();
 
-            Log($"{Program.AppShort} C# v{Program.AppVersion} запущен. Профиль: {_prof.active}");
+            Log($"{Program.AppShort} C# v{Program.AppVersion} | Profile: {_prof.active}");
 
             Task.Run(ReverseTcpServerLoop);
             Task.Run(HelloUdpListenerLoop);
             Task.Run(RelayClientLoop);
             Task.Run(FrameDecodeLoop);
             Task.Run(AutoDiscoverLoop);
+        }
+
+        private static ImageSource? GetAppIconSource()
+        {
+            try
+            {
+                string? exe = Environment.ProcessPath;
+                if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
+                {
+                    using var ico = SD.Icon.ExtractAssociatedIcon(exe);
+                    if (ico != null) return Imaging.CreateBitmapSourceFromHIcon(ico.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                }
+            }
+            catch { }
+            return null;
         }
 
         private static SolidColorBrush BrushHex(string hex) => (SolidColorBrush)new BrushConverter().ConvertFromString(hex)!;
@@ -455,12 +449,13 @@ namespace TeacherAdmin
         private void Log(string msg)
         {
             string line = $"[{DateTime.Now:HH:mm:ss}] {msg}\n";
+            _logHistory.Add(line);
+            if (_logHistory.Count > 250) _logHistory.RemoveAt(0);
             RunOnUi(() => { _logBox?.AppendText(line); _logBox?.ScrollToEnd(); });
         }
 
         private void SetStatus(string msg) => RunOnUi(() => { if (_statusText != null) _statusText.Text = msg; });
 
-        // ==================== GPU Декодер кадров ====================
         private async Task FrameDecodeLoop()
         {
             while (_running)
@@ -470,14 +465,9 @@ namespace TeacherAdmin
                 {
                     if (_fullPc.Connected && _fullPc.FrameDirty && _fullPc.LatestFrame is byte[] fb)
                     {
-                        _fullPc.FrameDirty = false;
-                        any = true;
+                        _fullPc.FrameDirty = false; any = true;
                         var bmp = DecodeFrozen(fb);
-                        if (bmp != null)
-                        {
-                            var pcRef = _fullPc;
-                            RunOnUi(() => { if (_fullPc == pcRef) { _fullImg.Source = bmp; UpdateImgBox(); } });
-                        }
+                        if (bmp != null) { var pcRef = _fullPc; RunOnUi(() => { if (_fullPc == pcRef) { _fullImg.Source = bmp; UpdateImgBox(); } }); }
                     }
                 }
                 else
@@ -485,20 +475,9 @@ namespace TeacherAdmin
                     foreach (var pc in _pcs.Values)
                     {
                         if (!pc.Visible || !pc.Connected || !pc.FrameDirty || pc.LatestFrame is not byte[] raw) continue;
-                        pc.FrameDirty = false;
-                        any = true;
+                        pc.FrameDirty = false; any = true;
                         var bmp = DecodeFrozen(raw);
-                        if (bmp != null)
-                        {
-                            RunOnUi(() =>
-                            {
-                                if (pc.PreviewImg != null)
-                                {
-                                    pc.PreviewImg.Source = bmp;
-                                    if (pc.PreviewPlaceholder != null) pc.PreviewPlaceholder.Visibility = Visibility.Collapsed;
-                                }
-                            });
-                        }
+                        if (bmp != null) RunOnUi(() => { if (pc.PreviewImg != null) { pc.PreviewImg.Source = bmp; if (pc.PreviewPlaceholder != null) pc.PreviewPlaceholder.Visibility = Visibility.Collapsed; } });
                     }
                 }
                 await Task.Delay(any ? 12 : 30);
@@ -511,24 +490,15 @@ namespace TeacherAdmin
             {
                 using var ms = new MemoryStream(jpg);
                 var bi = new BitmapImage();
-                bi.BeginInit();
-                bi.CacheOption = BitmapCacheOption.OnLoad;
-                bi.StreamSource = ms;
-                bi.EndInit();
-                bi.Freeze();
+                bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.StreamSource = ms; bi.EndInit(); bi.Freeze();
                 return bi;
             }
             catch { return null; }
         }
 
-        // ==================== Профили ====================
         private void SaveCurrentProfileState()
         {
-            if (!_prof.profiles.TryGetValue(_prof.active, out var map))
-            {
-                map = new();
-                _prof.profiles[_prof.active] = map;
-            }
+            if (!_prof.profiles.TryGetValue(_prof.active, out var map)) { map = new(); _prof.profiles[_prof.active] = map; }
             foreach (var pc in _pcs.Values)
             {
                 var ent = new ProfilePcEntry { custom_name = pc.CustomName ?? "", visible = pc.Visible, unlock_pw_hash = pc.UnlockPwHash ?? "" };
@@ -547,12 +517,7 @@ namespace TeacherAdmin
                 if (ent == null && !string.IsNullOrEmpty(pc.Key)) map.TryGetValue(pc.Key, out ent);
                 if (ent == null && !string.IsNullOrEmpty(pc.Ip)) map.TryGetValue(pc.Ip, out ent);
             }
-            if (ent != null)
-            {
-                pc.CustomName = string.IsNullOrWhiteSpace(ent.custom_name) ? null : ent.custom_name;
-                pc.Visible = ent.visible;
-                pc.UnlockPwHash = ent.unlock_pw_hash ?? "";
-            }
+            if (ent != null) { pc.CustomName = string.IsNullOrWhiteSpace(ent.custom_name) ? null : ent.custom_name; pc.Visible = ent.visible; pc.UnlockPwHash = ent.unlock_pw_hash ?? ""; }
             else { pc.CustomName = null; pc.Visible = true; pc.UnlockPwHash = ""; }
         }
 
@@ -562,25 +527,12 @@ namespace TeacherAdmin
             SaveCurrentProfileState();
             _prof.active = newName;
             SaveJson(_profPath, _prof);
-            foreach (var pc in _pcs.Values)
-            {
-                ApplyProfileToPc(pc);
-                SyncPasswordsToPc(pc);
-            }
-            RebuildPcList();
-            RebuildGrid();
-            RefreshProfileCombo();
-            Log($"Переключён профиль класса: «{newName}»");
+            foreach (var pc in _pcs.Values) { ApplyProfileToPc(pc); SyncPasswordsToPc(pc); }
+            RebuildPcList(); RebuildGrid(); RefreshProfileCombo();
         }
 
-        private void RefreshProfileCombo()
-        {
-            var names = _prof.profiles.Keys.ToList();
-            _profileCombo.ItemsSource = names;
-            _profileCombo.SelectedItem = _prof.active;
-        }
+        private void RefreshProfileCombo() { _profileCombo.ItemsSource = _prof.profiles.Keys.ToList(); _profileCombo.SelectedItem = _prof.active; }
 
-        // ==================== Сеть и Автообнаружение ====================
         private async Task AutoDiscoverLoop()
         {
             await Task.Delay(500);
@@ -595,28 +547,24 @@ namespace TeacherAdmin
 
         private async Task ScanLan(bool silent)
         {
-            if (!silent) SetStatus("Сканирование локальной сети...");
+            if (!silent) SetStatus("Scanning LAN...");
             try
             {
                 using var udp = new UdpClient { EnableBroadcast = true };
                 byte[] req = Encoding.UTF8.GetBytes("LANSCHOOL_DISCOVER");
                 await udp.SendAsync(req, req.Length, "255.255.255.255", Program.UdpPort);
                 var end = DateTime.UtcNow.AddMilliseconds(silent ? 800 : 1400);
-                int cnt = 0;
                 while (DateTime.UtcNow < end)
                 {
-                    var recvTask = udp.ReceiveAsync();
-                    var done = await Task.WhenAny(recvTask, Task.Delay(250));
-                    if (done != recvTask) continue;
-                    var res = recvTask.Result;
+                    var rt = udp.ReceiveAsync();
+                    if (await Task.WhenAny(rt, Task.Delay(250)) != rt) continue;
+                    var res = rt.Result;
                     using var doc = JsonDocument.Parse(res.Buffer);
                     string ip = res.RemoteEndPoint.Address.ToString();
                     string name = doc.RootElement.GetProperty("name").GetString() ?? "PC";
                     string uid = doc.RootElement.TryGetProperty("uid", out var u) ? u.GetString() ?? "" : "";
-                    cnt++;
                     RunOnUi(() => AddOrUpdatePc(ip, name, uid: uid));
                 }
-                if (!silent) SetStatus($"Найдено ПК: {cnt}");
             }
             catch { }
         }
@@ -645,15 +593,14 @@ namespace TeacherAdmin
         private async Task ReverseTcpServerLoop()
         {
             var srv = new TcpListener(IPAddress.Any, Program.TeacherRevPort);
-            try { srv.Start(); } catch (Exception ex) { Log($"Ошибка TCP:{Program.TeacherRevPort}: {ex.Message}"); return; }
+            try { srv.Start(); } catch { return; }
             while (_running)
             {
                 try
                 {
-                    var c = await srv.AcceptTcpClientAsync();
-                    c.NoDelay = true;
+                    var c = await srv.AcceptTcpClientAsync(); c.NoDelay = true;
                     string ip = ((IPEndPoint)c.Client.RemoteEndPoint!).Address.ToString();
-                    RunOnUi(() => { var pc = AddOrUpdatePc(ip, "PC"); AttachSocket(pc, c, "Обратное TCP"); });
+                    RunOnUi(() => { var pc = AddOrUpdatePc(ip, "PC"); AttachSocket(pc, c, "Reverse TCP"); });
                 }
                 catch { await Task.Delay(200); }
             }
@@ -668,14 +615,11 @@ namespace TeacherAdmin
                 if (string.IsNullOrEmpty(raddr)) continue;
                 try
                 {
-                    var parts = raddr.Split(':');
-                    string host = parts[0];
+                    var parts = raddr.Split(':'); string host = parts[0];
                     int port = parts.Length > 1 && int.TryParse(parts[1], out int p) ? p : Program.RelayPort;
-                    using var ctrl = new TcpClient { NoDelay = true };
-                    await ctrl.ConnectAsync(host, port);
+                    using var ctrl = new TcpClient { NoDelay = true }; await ctrl.ConnectAsync(host, port);
                     var ns = ctrl.GetStream();
                     await ns.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { role = "teacher", room = _set.relay_room, secret = _set.net_secret }) + "\n"));
-                    Log($"Relay: подключено к комнате '{_set.relay_room}' ({host}:{port})");
                     using var sr = new StreamReader(ns, Encoding.UTF8);
                     while (_running && _set.relay_server.Trim() == raddr)
                     {
@@ -700,8 +644,7 @@ namespace TeacherAdmin
         {
             try
             {
-                var ds = new TcpClient { NoDelay = true };
-                await ds.ConnectAsync(host, port);
+                var ds = new TcpClient { NoDelay = true }; await ds.ConnectAsync(host, port);
                 await ds.GetStream().WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { role = "teacher_attach", conn_id = cid }) + "\n"));
                 RunOnUi(() =>
                 {
@@ -729,9 +672,7 @@ namespace TeacherAdmin
             {
                 pc = new RemotePC(k, ip, name, uid: uid);
                 ApplyProfileToPc(pc);
-                _pcs[k] = pc;
-                RebuildPcList();
-                RebuildGrid();
+                _pcs[k] = pc; RebuildPcList(); RebuildGrid();
                 _ = Task.Run(() => ConnectPcAsync(pc));
             }
             else
@@ -745,29 +686,21 @@ namespace TeacherAdmin
 
         private void RemovePc(string key)
         {
-            if (_pcs.TryRemove(key, out var pc))
-            {
-                try { pc.Client?.Close(); } catch { }
-                SaveComputers();
-                RebuildPcList();
-                RebuildGrid();
-            }
+            if (_pcs.TryRemove(key, out var pc)) { try { pc.Client?.Close(); } catch { } SaveComputers(); RebuildPcList(); RebuildGrid(); }
         }
 
         private void LoadComputers()
         {
             foreach (var item in LoadJson(_cfgPath, new List<PcSavedModel>()))
             {
-                string ip = item.ip ?? "";
-                if (string.IsNullOrEmpty(ip)) continue;
+                string ip = item.ip ?? ""; if (string.IsNullOrEmpty(ip)) continue;
                 string k = string.IsNullOrEmpty(item.key) ? ip : item.key!;
                 var pc = new RemotePC(k, ip, item.name ?? "PC", item.custom_name, item.uid ?? "", item.unlock_pw_hash ?? "");
                 ApplyProfileToPc(pc);
                 _pcs[k] = pc;
                 _ = Task.Run(() => ConnectPcAsync(pc));
             }
-            RebuildPcList();
-            RebuildGrid();
+            RebuildPcList(); RebuildGrid();
         }
 
         private void SaveComputers()
@@ -798,11 +731,8 @@ namespace TeacherAdmin
         private void AttachSocket(RemotePC pc, TcpClient client, string label)
         {
             if (pc.Connected) { try { client.Close(); } catch { } return; }
-            pc.Client = client;
-            pc.Stream = client.GetStream();
-            pc.Connected = true;
-            pc.Connecting = false;
-            Log($"{label}: подключено к {pc.DisplayName} ({pc.Ip})!");
+            pc.Client = client; pc.Stream = client.GetStream(); pc.Connected = true; pc.Connecting = false;
+            Log($"{label}: {pc.DisplayName} ({pc.Ip})");
             UpdateCardStatuses();
             _ = Task.Run(() => RecvLoop(pc, client, pc.Stream));
         }
@@ -828,7 +758,6 @@ namespace TeacherAdmin
             {
                 pc.Connected = false; pc.Demo = false; pc.Client = null; pc.Stream = null;
                 try { client.Close(); } catch { }
-                Log($"Разрыв связи с {pc.DisplayName} ({pc.Ip})");
                 RunOnUi(() => { if (_fullPc == pc) CloseFullscreen(); UpdateCardStatuses(); });
             }
         }
@@ -846,7 +775,6 @@ namespace TeacherAdmin
             UpdateCardStatuses();
         }
 
-        // ==================== Пакеты, Блокировка, Демо, Управление ====================
         private async Task SendCmdAsync(RemotePC pc, object cmd)
         {
             if (!pc.Connected || pc.Stream == null) return;
@@ -867,18 +795,15 @@ namespace TeacherAdmin
 
         private static async Task<(byte, byte[])> ReadPacketAsync(NetworkStream ns)
         {
-            byte[] lb = await ReadExactAsync(ns, 4);
-            if (lb.Length == 0) return (0, Array.Empty<byte>());
+            byte[] lb = await ReadExactAsync(ns, 4); if (lb.Length == 0) return (0, Array.Empty<byte>());
             int len = IPAddress.NetworkToHostOrder(BitConverter.ToInt32(lb, 0));
-            byte[] pl = await ReadExactAsync(ns, len);
-            if (pl.Length == 0) return (0, Array.Empty<byte>());
+            byte[] pl = await ReadExactAsync(ns, len); if (pl.Length == 0) return (0, Array.Empty<byte>());
             return (pl[0], pl[1..]);
         }
 
         private static async Task<byte[]> ReadExactAsync(NetworkStream ns, int n)
         {
-            byte[] buf = new byte[n];
-            int r = 0;
+            byte[] buf = new byte[n]; int r = 0;
             while (r < n) { int x = await ns.ReadAsync(buf.AsMemory(r, n - r)); if (x == 0) return Array.Empty<byte>(); r += x; }
             return buf;
         }
@@ -891,7 +816,7 @@ namespace TeacherAdmin
         private List<RemotePC> GetTargets(IEnumerable<RemotePC>? explicitTargets = null)
         {
             var list = (explicitTargets ?? _pcs.Values.Where(p => p.Selected)).Where(p => p.Connected).ToList();
-            if (list.Count == 0) MessageBox.Show("Нет выбранных компьютеров онлайн.", Program.AppShort);
+            if (list.Count == 0) MessageBox.Show(Lang.Current == "en" ? "No selected PCs online." : "Нет выбранных компьютеров онлайн.", Program.AppShort);
             return list;
         }
 
@@ -917,8 +842,8 @@ namespace TeacherAdmin
         {
             if (pc.PermLocked)
             {
-                if (MessageBox.Show($"На ПК {pc.DisplayName} постоянная блокировка. Снять её?", "Разблокировка", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
-                    SetSingleLock(pc, false, false);
+                string msg = Lang.Current == "en" ? $"{pc.DisplayName} is permanently locked. Unlock?" : $"На ПК {pc.DisplayName} постоянная блокировка. Снять её?";
+                if (MessageBox.Show(msg, Program.AppShort, MessageBoxButton.YesNo) == MessageBoxResult.Yes) SetSingleLock(pc, false, false);
             }
             else SetSingleLock(pc, !pc.Locked, false);
         }
@@ -927,9 +852,7 @@ namespace TeacherAdmin
         {
             if (lk)
             {
-                var t = GetTargets();
-                if (t.Count == 0) return;
-                if (perm && MessageBox.Show($"Включить постоянную блокировку на {t.Count} ПК?\nСохранится даже после перезагрузки.", "Постоянная блокировка", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                var t = GetTargets(); if (t.Count == 0) return;
                 foreach (var pc in t) SetSingleLock(pc, true, perm);
             }
             else
@@ -939,7 +862,10 @@ namespace TeacherAdmin
                 bool onlyTemp = false;
                 if (permList.Count > 0)
                 {
-                    var r = MessageBox.Show($"Есть ПК с постоянной блокировкой ({permList.Count} шт.).\n\nДа — разблокировать ВСЕ\nНет — снять только временную блокировку", "Разблокировка", MessageBoxButton.YesNoCancel);
+                    string q = Lang.Current == "en"
+                        ? $"{permList.Count} PC(s) have permanent lock.\nYes = Unlock ALL\nNo = Unlock temporary only"
+                        : $"Есть ПК с постоянной блокировкой ({permList.Count} шт.).\n\nДа — разблокировать ВСЕ\nНет — снять только временную";
+                    var r = MessageBox.Show(q, Program.AppShort, MessageBoxButton.YesNoCancel);
                     if (r == MessageBoxResult.Cancel) return;
                     onlyTemp = (r == MessageBoxResult.No);
                 }
@@ -951,20 +877,10 @@ namespace TeacherAdmin
 
         private void StartDemo()
         {
-            var targets = GetTargets();
-            if (targets.Count == 0) return;
-            _demoRunning = true;
-            _demoCts = new CancellationTokenSource();
-            var ct = _demoCts.Token;
-            _demoBtn.Content = "⏹ Стоп демо";
-            _demoBtn.Background = BrushHex("#ef4444");
-
-            foreach (var pc in targets)
-            {
-                pc.Demo = true;
-                _ = SendCmdAsync(pc, new { cmd = "demo_start" });
-                _ = Task.Run(() => DemoSenderWorker(pc, ct), ct);
-            }
+            var targets = GetTargets(); if (targets.Count == 0) return;
+            _demoRunning = true; _demoCts = new CancellationTokenSource(); var ct = _demoCts.Token;
+            _demoBtn.Content = Lang.T("DemoStop"); _demoBtn.Background = BrushHex("#ef4444");
+            foreach (var pc in targets) { pc.Demo = true; _ = SendCmdAsync(pc, new { cmd = "demo_start" }); _ = Task.Run(() => DemoSenderWorker(pc, ct), ct); }
             UpdateCardStatuses();
 
             _ = Task.Run(async () =>
@@ -978,19 +894,13 @@ namespace TeacherAdmin
                     {
                         var b = WinForms.Screen.PrimaryScreen!.Bounds;
                         using var bmp = new SD.Bitmap(b.Width, b.Height, SDI.PixelFormat.Format24bppRgb);
-                        using (var g = SD.Graphics.FromImage(bmp))
-                        {
-                            g.CopyFromScreen(b.Left, b.Top, 0, 0, b.Size);
-                            DrawCursor(g, b.Left, b.Top);
-                        }
-                        int h = QuickBmpHash(bmp);
-                        long now = Environment.TickCount64;
+                        using (var g = SD.Graphics.FromImage(bmp)) { g.CopyFromScreen(b.Left, b.Top, 0, 0, b.Size); DrawCursor(g, b.Left, b.Top); }
+                        int h = QuickBmpHash(bmp); long now = Environment.TickCount64;
                         if (h != lastHash || now - lastSent > 500)
                         {
                             lastHash = h; lastSent = now;
                             using var outBmp = bmp.Width > 1366 ? new SD.Bitmap(bmp, new SD.Size(1366, (int)(bmp.Height * (1366.0 / bmp.Width)))) : bmp;
-                            using var ms = new MemoryStream();
-                            using var ep = new SDI.EncoderParameters(1);
+                            using var ms = new MemoryStream(); using var ep = new SDI.EncoderParameters(1);
                             ep.Param[0] = new SDI.EncoderParameter(SDI.Encoder.Quality, 74L);
                             outBmp.Save(ms, codec, ep);
                             _curDemoPkt = (++fid, ms.ToArray());
@@ -1016,10 +926,8 @@ namespace TeacherAdmin
 
         private void StopDemo()
         {
-            _demoRunning = false;
-            _demoCts?.Cancel();
-            _demoBtn.Content = "📺 Демо";
-            _demoBtn.Background = BrushHex("#7c3aed");
+            _demoRunning = false; _demoCts?.Cancel();
+            _demoBtn.Content = Lang.T("Demo"); _demoBtn.Background = BrushHex("#7c3aed");
             foreach (var pc in _pcs.Values.Where(p => p.Demo)) { pc.Demo = false; _ = SendCmdAsync(pc, new { cmd = "demo_stop" }); }
             UpdateCardStatuses();
         }
@@ -1032,8 +940,7 @@ namespace TeacherAdmin
                 int len = Math.Abs(data.Stride) * bmp.Height;
                 byte[] buf = new byte[Math.Min(len, 65536)];
                 Marshal.Copy(data.Scan0, buf, 0, buf.Length);
-                int h = 17;
-                for (int i = 0; i < buf.Length; i += 64) h = h * 31 + buf[i];
+                int h = 17; for (int i = 0; i < buf.Length; i += 64) h = h * 31 + buf[i];
                 return h;
             }
             finally { bmp.UnlockBits(data); }
@@ -1057,22 +964,18 @@ namespace TeacherAdmin
 
         private void OpenFullscreen(RemotePC pc)
         {
-            if (!pc.Connected) { MessageBox.Show("ПК не в сети."); return; }
-            _fullPc = pc;
-            pc.FrameDirty = true;
+            if (!pc.Connected) return;
+            _fullPc = pc; pc.FrameDirty = true;
             _ = SendCmdAsync(pc, new { cmd = "quality", high = true });
-            _fullTitle.Text = $"Управление: {pc.DisplayName} ({pc.Ip})";
-            _gridScroll.Visibility = Visibility.Collapsed;
-            _wallGrid.Visibility = Visibility.Collapsed;
-            _fullPanel.Visibility = Visibility.Visible;
-            _fullImgHost.Focus();
+            _fullTitle.Text = $"{Lang.T("Managing")}: {pc.DisplayName} ({pc.Ip})";
+            _gridScroll.Visibility = Visibility.Collapsed; _wallGrid.Visibility = Visibility.Collapsed;
+            _fullPanel.Visibility = Visibility.Visible; _fullImgHost.Focus();
         }
 
         private void CloseFullscreen()
         {
             if (_fullPc != null) { _ = SendCmdAsync(_fullPc, new { cmd = "quality", high = false }); _fullPc = null; }
-            _fullPanel.Visibility = Visibility.Collapsed;
-            RebuildGrid();
+            _fullPanel.Visibility = Visibility.Collapsed; RebuildGrid();
         }
 
         private void UpdateImgBox()
@@ -1088,51 +991,32 @@ namespace TeacherAdmin
 
         private (double x, double y)? MapCoords(MouseEventArgs e)
         {
-            UpdateImgBox();
-            var p = e.GetPosition(_fullImgHost);
+            UpdateImgBox(); var p = e.GetPosition(_fullImgHost);
             var (x0, y0, nw, nh) = _imgBox;
-            if (p.X >= x0 && p.X <= x0 + nw && p.Y >= y0 && p.Y <= y0 + nh)
-                return ((p.X - x0) / nw, (p.Y - y0) / nh);
+            if (p.X >= x0 && p.X <= x0 + nw && p.Y >= y0 && p.Y <= y0 + nh) return ((p.X - x0) / nw, (p.Y - y0) / nh);
             return null;
         }
 
         private void OnFullMouseMove(object s, MouseEventArgs e)
         {
             if (_fullPc == null || _ctrlSwitch.IsChecked != true) return;
-            long now = Environment.TickCount64;
-            if (now - _lastMoveTick < 16) return;
-            var c = MapCoords(e);
-            if (c != null) { _lastMoveTick = now; _ = SendCmdAsync(_fullPc, new { cmd = "move", x = c.Value.x, y = c.Value.y }); }
+            long now = Environment.TickCount64; if (now - _lastMoveTick < 16) return;
+            var c = MapCoords(e); if (c != null) { _lastMoveTick = now; _ = SendCmdAsync(_fullPc, new { cmd = "move", x = c.Value.x, y = c.Value.y }); }
         }
 
         private void OnFullMouseDown(object s, MouseButtonEventArgs e)
         {
-            _fullImgHost.Focus();
-            if (_fullPc == null || _ctrlSwitch.IsChecked != true) return;
-            var c = MapCoords(e);
-            if (c != null)
-            {
-                string btn = e.ChangedButton == MouseButton.Right ? "right" : (e.ChangedButton == MouseButton.Middle ? "middle" : "left");
-                _ = SendCmdAsync(_fullPc, new { cmd = "mouse_down", x = c.Value.x, y = c.Value.y, btn });
-            }
+            _fullImgHost.Focus(); if (_fullPc == null || _ctrlSwitch.IsChecked != true) return;
+            var c = MapCoords(e); if (c != null) _ = SendCmdAsync(_fullPc, new { cmd = "mouse_down", x = c.Value.x, y = c.Value.y, btn = e.ChangedButton == MouseButton.Right ? "right" : (e.ChangedButton == MouseButton.Middle ? "middle" : "left") });
         }
 
         private void OnFullMouseUp(object s, MouseButtonEventArgs e)
         {
             if (_fullPc == null || _ctrlSwitch.IsChecked != true) return;
-            var c = MapCoords(e);
-            if (c != null)
-            {
-                string btn = e.ChangedButton == MouseButton.Right ? "right" : (e.ChangedButton == MouseButton.Middle ? "middle" : "left");
-                _ = SendCmdAsync(_fullPc, new { cmd = "mouse_up", x = c.Value.x, y = c.Value.y, btn });
-            }
+            var c = MapCoords(e); if (c != null) _ = SendCmdAsync(_fullPc, new { cmd = "mouse_up", x = c.Value.x, y = c.Value.y, btn = e.ChangedButton == MouseButton.Right ? "right" : (e.ChangedButton == MouseButton.Middle ? "middle" : "left") });
         }
 
-        private void OnFullMouseWheel(object s, MouseWheelEventArgs e)
-        {
-            if (_fullPc != null && _ctrlSwitch.IsChecked == true)
-                _ = SendCmdAsync(_fullPc, new { cmd = "scroll", delta = e.Delta });
-        }
+        private void OnFullMouseWheel(object s, MouseWheelEventArgs e) { if (_fullPc != null && _ctrlSwitch.IsChecked == true) _ = SendCmdAsync(_fullPc, new { cmd = "scroll", delta = e.Delta }); }
 
         private void OnFullKeyDown(object s, KeyEventArgs e)
         {
@@ -1140,22 +1024,12 @@ namespace TeacherAdmin
             var k = e.Key == Key.System ? e.SystemKey : e.Key;
             if (k is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LeftShift or Key.RightShift) return;
             e.Handled = true;
-            var mods = Keyboard.Modifiers;
-            int vk = KeyInterop.VirtualKeyFromKey(k);
+            var mods = Keyboard.Modifiers; int vk = KeyInterop.VirtualKeyFromKey(k);
             string ch = vk is >= 32 and <= 126 && !mods.HasFlag(ModifierKeys.Control) && !mods.HasFlag(ModifierKeys.Alt) ? ((char)vk).ToString() : "";
-            _ = SendCmdAsync(_fullPc, new
-            {
-                cmd = "key", keysym = k.ToString(), @char = ch, keycode = vk,
-                ctrl = mods.HasFlag(ModifierKeys.Control), alt = mods.HasFlag(ModifierKeys.Alt), shift = mods.HasFlag(ModifierKeys.Shift)
-            });
+            _ = SendCmdAsync(_fullPc, new { cmd = "key", keysym = k.ToString(), @char = ch, keycode = vk, ctrl = mods.HasFlag(ModifierKeys.Control), alt = mods.HasFlag(ModifierKeys.Alt), shift = mods.HasFlag(ModifierKeys.Shift) });
         }
 
-        private void FullPasteText()
-        {
-            if (_fullPc == null) return;
-            string? txt = AskText("Вставка текста", "Введите любой текст:");
-            if (!string.IsNullOrEmpty(txt)) _ = SendCmdAsync(_fullPc, new { cmd = "paste_text", text = txt });
-        }
+        private void FullPasteText() { if (_fullPc == null) return; string? txt = AskText(Lang.T("TextBtn"), "Text:"); if (!string.IsNullOrEmpty(txt)) _ = SendCmdAsync(_fullPc, new { cmd = "paste_text", text = txt }); }
 
         private static string[] GetLocalIps()
         {
@@ -1165,21 +1039,11 @@ namespace TeacherAdmin
             return list.Count > 0 ? list.ToArray() : new[] { "127.0.0.1" };
         }
 
-        private void OnClose()
-        {
-            _running = false;
-            SaveCurrentProfileState();
-            StopDemo();
-            _relay.Stop();
-            foreach (var pc in _pcs.Values) try { pc.Client?.Close(); } catch { }
-        }
+        private void OnClose() { _running = false; SaveCurrentProfileState(); StopDemo(); _relay.Stop(); foreach (var pc in _pcs.Values) try { pc.Client?.Close(); } catch { } }
     }
 
     static class DictExt
     {
-        public static TVal pop_val<TKey, TVal>(this Dictionary<TKey, TVal> d, TKey key) where TKey : notnull
-        {
-            var v = d[key]; d.Remove(key); return v;
-        }
+        public static TVal pop_val<TKey, TVal>(this Dictionary<TKey, TVal> d, TKey key) where TKey : notnull { var v = d[key]; d.Remove(key); return v; }
     }
 }

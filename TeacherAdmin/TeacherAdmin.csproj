@@ -7,5 +7,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>teacher_admin</AssemblyName>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Version>3.0.2</Version>
   </PropertyGroup>
 </Project>

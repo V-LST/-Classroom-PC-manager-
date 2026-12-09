@@ -1,0 +1,90 @@
+using System.Collections.Generic;
+
+namespace StudentAgent
+{
+    public static class Lang
+    {
+        public static string Current { get; set; } = "ru";
+
+        private static readonly Dictionary<string, (string ru, string en)> Map = new()
+        {
+            ["RoleStudent"] = ("Ученик", "Student"),
+            ["Waiting"] = ("🟢 Ожидание", "🟢 Waiting"),
+            ["Connected"] = ("🔵 Подключён", "🔵 Connected"),
+            ["PcName"] = ("Имя ПК", "PC Name"),
+            ["CopyIp"] = ("Копировать IP", "Copy IP"),
+            ["Internet"] = ("🌐 Интернет", "🌐 Internet"),
+            ["Autostart"] = ("🚀 Запускать автоматически при включении ПК (в трей)", "🚀 Start automatically with Windows (in tray)"),
+            ["CtxMenuChk"] = ("📎 Пункт «Отправить учителю» в ПКМ по любому файлу", "📎 Add «Send to Teacher» to Explorer right-click menu"),
+            ["QuickPanelBtn"] = ("🙋 Связь с учителем / Поднять руку", "🙋 Contact Teacher / Raise Hand"),
+            ["HotkeysBtn"] = ("⌨️ Клавиши", "⌨️ Hotkeys"),
+            ["SendFileBtn"] = ("📤 Отправить файл учителю", "📤 Send File to Teacher"),
+            ["OpenPortsBtn"] = ("🛡️ Открыть порты", "🛡️ Open Firewall Ports"),
+            ["UpdateBtn"] = ("🔄 Обновить", "🔄 Update"),
+            ["CopyLogBtn"] = ("📋 Лог", "📋 Log"),
+            ["LogLabel"] = ("Лог событий:", "Event log:"),
+            ["HideBtn"] = ("🔽 Свернуть в трей", "🔽 Minimize to Tray"),
+            ["ExitBtn"] = ("Выключить агента", "Exit Agent"),
+            ["TrayOpen"] = ("Открыть окно", "Open Window"),
+            ["TrayQuick"] = ("🙋 Связь с учителем / Поднять руку", "🙋 Contact Teacher / Raise Hand"),
+            ["TraySend"] = ("📤 Отправить файл учителю", "📤 Send File to Teacher"),
+            ["TrayExit"] = ("Выход", "Exit"),
+            ["LockTitle"] = ("Экран заблокирован администратором", "Screen locked by administrator"),
+            ["LockSubTemp"] = ("Classroom PC Manager — Пожалуйста, обратите внимание на преподавателя", "Classroom PC Manager — Please pay attention to the teacher"),
+            ["LockSubPerm"] = ("Постоянная блокировка — доступ только с разрешения учителя или по паролю", "Permanent lock — teacher permission or password required"),
+            ["LockPwBtn"] = ("🔑 Разблокировать по паролю", "🔑 Unlock with password"),
+            ["LockPwPrompt"] = ("Введите пароль разблокировки:", "Enter unlock password:"),
+            ["LockUnlockBtn"] = ("Разблокировать", "Unlock"),
+            ["LockHideBtn"] = ("Скрыть", "Hide"),
+            ["LockWrongPw"] = ("Неверный пароль!", "Wrong password!"),
+            ["LockNoPw"] = ("Локальный пароль не задан учителем.", "No local password set by teacher."),
+            ["DemoBanner"] = ("🔴 Classroom PC Manager — Демонстрация экрана преподавателя", "🔴 Classroom PC Manager — Teacher Screen Broadcast"),
+            ["QuickTitle"] = ("🙋 Быстрая связь с учителем", "🙋 Quick Contact Teacher"),
+            ["QuickOff"] = ("⚪ Учитель не подключён", "⚪ Teacher not connected"),
+            ["QuickHand"] = ("✋ Рука поднята — ожидайте учителя", "✋ Hand raised — wait for teacher"),
+            ["QuickActive"] = ("📣 Активно:", "📣 Active:"),
+            ["QuickOn"] = ("🟢 Подключено к учителю", "🟢 Connected to teacher"),
+            ["HandRaise"] = ("✋ Поднять руку", "✋ Raise Hand"),
+            ["HandLower"] = ("👇 Опустить руку", "👇 Lower Hand"),
+            ["BtnQuestion"] = ("❓ У меня вопрос", "❓ I have a question"),
+            ["BtnProblem"] = ("⚠️ У меня проблема", "⚠️ I have a problem"),
+            ["BtnDone"] = ("✅ Я закончил(а)", "✅ I am done"),
+            ["BtnLeave"] = ("🙋 Можно выйти?", "🙋 May I step out?"),
+            ["BtnReset"] = ("🔄 Сбросить", "🔄 Reset"),
+            ["SendBtn"] = ("📤 Отправить", "📤 Send"),
+            ["TxtHandUp"] = ("✋ Поднял(а) руку!", "✋ Raised hand!"),
+            ["TxtHandDown"] = ("Опустил(а) руку", "Lowered hand"),
+            ["TxtQuestion"] = ("У меня вопрос!", "I have a question!"),
+            ["TxtProblem"] = ("У меня проблема!", "I have a problem!"),
+            ["TxtDone"] = ("Задание выполнено!", "Task completed!"),
+            ["TxtLeave"] = ("Можно выйти?", "May I step out?"),
+            ["HkTitle"] = ("⌨️ Горячие клавиши", "⌨️ Global Hotkeys"),
+            ["HkDesc"] = ("Настройка глобальных клавиш (кликните по полю и нажмите комбинацию):", "Configure global hotkeys (click box and press key combo):"),
+            ["HkOpenPanel"] = ("Открыть окно связи с учителем", "Open Contact Teacher window"),
+            ["HkRaiseHand"] = ("Поднять / опустить руку", "Raise / lower hand"),
+            ["HkQuestion"] = ("Быстро: У меня вопрос", "Quick: I have a question"),
+            ["HkProblem"] = ("Быстро: У меня проблема", "Quick: I have a problem"),
+            ["DoneBtn"] = ("Готово", "Done"),
+            ["NetTitle"] = ("🌐 Интернет", "🌐 Internet Settings"),
+            ["NetDirect"] = ("1) Прямой адрес учителя (IP:55557):", "1) Direct Teacher Address (IP:55557):"),
+            ["NetRelay"] = ("2) ИЛИ Relay-сервер (host:55558):", "2) OR Relay Server (host:55558):"),
+            ["NetRoom"] = ("ID класса (для Relay):", "Class ID (for Relay):"),
+            ["NetSecret"] = ("Ключ доступа / пароль комнаты:", "Access key / room password:"),
+            ["SaveBtn"] = ("💾 Сохранить", "💾 Save"),
+            ["MsgTeacherHdr"] = ("Сообщение от преподавателя", "Message from Teacher"),
+            ["MsgReplyBtn"] = ("💬 Ответить учителю", "💬 Reply to Teacher"),
+            ["MsgOkBtn"] = ("✓ Понятно", "✓ Got it"),
+            ["ToastNoTeacher"] = ("⚠️ Учитель сейчас не подключён.", "⚠️ Teacher is not connected."),
+            ["ToastAccepted"] = ("✓ Учитель принял ваш сигнал.", "✓ Teacher accepted your signal."),
+            ["ToastSent"] = ("📤 Отправлено учителю:", "📤 Sent to teacher:"),
+            ["ToastFileSent"] = ("📤 Файл отправлен учителю:", "📤 File sent to teacher:"),
+            ["ToastFileRecv"] = ("📁 Получен файл от учителя:", "📁 File received from teacher:"),
+            ["ErrPermExit"] = ("Компьютер в постоянной блокировке. Выход невозможен.", "PC is permanently locked. Exit is blocked."),
+            ["UpdLatest"] = ("У вас актуальная версия", "You have the latest version"),
+            ["UpdAvail"] = ("Доступна версия {0}. Обновить сейчас?", "Version {0} is available. Update now?")
+        };
+
+        public static string T(string key) =>
+            Map.TryGetValue(key, out var p) ? (Current == "en" ? p.en : p.ru) : key;
+    }
+}

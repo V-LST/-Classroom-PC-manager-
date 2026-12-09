@@ -15,8 +15,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -44,7 +46,7 @@ namespace StudentAgent
         [DllImport("user32.dll")] public static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyHeight, int istepIfAniCur, IntPtr hbrFlickerFreeDraw, int diFlags);
         [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr hObject);
         [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
-        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+        [DllImport("user32.dll")] public static extern bool MessageBeep(uint uType);
 
         [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
         [StructLayout(LayoutKind.Sequential)] public struct CURSORINFO { public int cbSize, flags; public IntPtr hCursor; public POINT ptScreenPos; }
@@ -101,6 +103,7 @@ namespace StudentAgent
     public class SettingsModel
     {
         public string uid { get; set; } = "";
+        public string lang { get; set; } = "ru";
         public bool perm_locked { get; set; }
         public string global_pw_hash { get; set; } = "";
         public string pc_pw_hash { get; set; } = "";
@@ -110,6 +113,7 @@ namespace StudentAgent
         public string net_secret { get; set; } = "";
         public string github_repo { get; set; } = "V-LST/-Classroom-PC-manager-";
         public bool autostart_init { get; set; }
+        public bool ctx_menu_init { get; set; }
         public Dictionary<string, string> hotkeys { get; set; } = new()
         {
             ["open_panel"] = "Ctrl+Alt+Space",
@@ -123,7 +127,7 @@ namespace StudentAgent
     {
         public const string AppName = "Classroom PC Manager";
         public const string AppShort = "CPC Manager";
-        public const string AppVersion = "3.0.0";
+        public const string AppVersion = "3.0.2";
         public const int UdpPort = 55555;
         public const int TcpPort = 55556;
         public const int TeacherRevPort = 55557;
@@ -134,13 +138,18 @@ namespace StudentAgent
         [STAThread]
         public static void Main(string[] args)
         {
+            string? sendFile = null;
+            int idx = Array.IndexOf(args, "--send-file");
+            if (idx >= 0 && idx + 1 < args.Length) sendFile = args[idx + 1];
+
             _mutex = new Mutex(true, "CPCManager_Student_SingleMutex_v1", out bool created);
             if (!created)
             {
                 try
                 {
                     using var u = new UdpClient();
-                    byte[] b = Encoding.UTF8.GetBytes("LANSCHOOL_SHOW");
+                    string msg = !string.IsNullOrEmpty(sendFile) ? $"LANSCHOOL_SENDFILE|{sendFile}" : "LANSCHOOL_SHOW";
+                    byte[] b = Encoding.UTF8.GetBytes(msg);
                     u.Send(b, b.Length, "127.0.0.1", UdpPort);
                 }
                 catch { }
@@ -148,7 +157,7 @@ namespace StudentAgent
             }
 
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            var agent = new StudentApp(args.Contains("--tray"));
+            _ = new StudentApp(args.Contains("--tray") || !string.IsNullOrEmpty(sendFile), sendFile);
             app.Run();
         }
     }
@@ -161,13 +170,16 @@ namespace StudentAgent
         private readonly string[] _localIps;
 
         private readonly Window _mainWin;
-        private readonly TextBlock _statusBadge;
-        private readonly CheckBox _autostartChk;
-        private readonly TextBox _logBox;
+        private TextBlock _statusBadge = null!;
+        private CheckBox _autostartChk = null!;
+        private CheckBox _ctxMenuChk = null!;
+        private TextBox _logBox = null!;
+        private readonly List<string> _logHistory = new();
         private WinForms.NotifyIcon? _trayIcon;
 
         private Window? _lockWin;
-        private TextBlock? _lockTimeLbl, _lockSubLbl, _lockIconLbl, _lockErrLbl;
+        private TextBlock? _lockTimeLbl, _lockSubLbl, _lockIconLbl, _lockErrLbl, _lockTitleLbl;
+        private Button? _lockPwBtn;
         private StackPanel? _lockPwPanel;
         private PasswordBox? _lockPwBox;
 
@@ -191,6 +203,8 @@ namespace StudentAgent
 
         private bool _handRaised;
         private string _currentSignal = "";
+        private string _adminLabel = "";
+        private string? _pendingCliFile;
         private readonly List<string> _chatHistory = new();
 
         private TcpClient? _activeClient;
@@ -203,14 +217,17 @@ namespace StudentAgent
         private readonly Dictionary<int, string> _hotkeyActions = new();
         private readonly DispatcherTimer _lockTopTimer;
 
-        public StudentApp(bool startInTray)
+        public StudentApp(bool startInTray, string? cliFile)
         {
+            _pendingCliFile = cliFile;
             CleanupLegacyVbs();
             _dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClassroomPCManager");
             Directory.CreateDirectory(_dataDir);
             _settingsPath = Path.Combine(_dataDir, "student_settings.json");
 
             _cfg = LoadSettings();
+            Lang.Current = _cfg.lang == "en" ? "en" : "ru";
+
             if (string.IsNullOrEmpty(_cfg.uid))
             {
                 _cfg.uid = Guid.NewGuid().ToString("N")[..12];
@@ -224,128 +241,34 @@ namespace StudentAgent
 
             if (!_cfg.autostart_init || _isPermLocked)
             {
-                if (SetAutostart(true))
-                {
-                    _cfg.autostart_init = true;
-                    SaveSettings();
-                }
+                if (SetAutostart(true)) { _cfg.autostart_init = true; SaveSettings(); }
             }
-            else if (IsAutostartEnabled())
+            else if (IsAutostartEnabled()) SetAutostart(true);
+
+            if (!_cfg.ctx_menu_init)
             {
-                SetAutostart(true);
+                if (SetExplorerContextMenu(true)) { _cfg.ctx_menu_init = true; SaveSettings(); }
             }
+            else if (IsExplorerContextMenuEnabled()) SetExplorerContextMenu(true);
 
             _localIps = GetLocalIps();
 
-            // Создание главного окна (чистый WPF без XAML)
             _mainWin = new Window
             {
-                Title = $"{Program.AppName} — Ученик (v{Program.AppVersion})",
-                Width = 700, Height = 580, MinWidth = 520, MinHeight = 450,
+                Width = 710, Height = 605, MinWidth = 540, MinHeight = 470,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                Background = BrushFromHex("#0f172a"),
-                Foreground = Brushes.White
+                Background = BrushFromHex("#0f172a"), Foreground = Brushes.White,
+                Icon = GetAppIconSource()
             };
             _mainWin.Closing += (_, e) => { e.Cancel = true; HideToTray(); };
 
-            var root = new DockPanel { Margin = new Thickness(0) };
+            BuildMainUi();
 
-            // Header
-            var header = new Border { Background = BrushFromHex("#1e293b"), Padding = new Thickness(14, 10, 14, 10) };
-            var hdrGrid = new Grid();
-            hdrGrid.Children.Add(new TextBlock { Text = $"🖥️ {Program.AppName} (v{Program.AppVersion})", FontSize = 15, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
-            _statusBadge = new TextBlock { Text = "🟢 Ожидание", Foreground = BrushFromHex("#4ade80"), FontSize = 13, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-            hdrGrid.Children.Add(_statusBadge);
-            header.Child = hdrGrid;
-            DockPanel.SetDock(header, Dock.Top);
-            root.Children.Add(header);
-
-            // Footer
-            var footer = new DockPanel { Margin = new Thickness(14, 10, 14, 12) };
-            var btnHide = MakeBtn("🔽 Свернуть в трей", "#334155", () => HideToTray());
-            var btnExit = MakeBtn("Выключить агента", "#dc2626", () => ExitApp());
-            DockPanel.SetDock(btnHide, Dock.Left);
-            DockPanel.SetDock(btnExit, Dock.Right);
-            footer.Children.Add(btnHide);
-            footer.Children.Add(btnExit);
-            footer.Children.Add(new TextBlock());
-            DockPanel.SetDock(footer, Dock.Bottom);
-            root.Children.Add(footer);
-
-            // Body
-            var body = new StackPanel { Margin = new Thickness(14, 10, 14, 0) };
-
-            var infoCard = new Border { Background = BrushFromHex("#1e293b"), CornerRadius = new CornerRadius(8), Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 8) };
-            var infoStack = new StackPanel();
-            infoStack.Children.Add(new TextBlock { Text = $"Имя ПК: {Environment.MachineName}", Foreground = BrushFromHex("#cbd5e1"), FontSize = 13 });
-            var ipRow = new DockPanel { Margin = new Thickness(0, 6, 0, 6) };
-            ipRow.Children.Add(new TextBlock { Text = $"IP: {string.Join(", ", _localIps)}", Foreground = BrushFromHex("#60a5fa"), FontSize = 14, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
-            var btnNet = MakeBtn("🌐 Интернет", "#0284c7", OpenInternetSettings);
-            var btnCopyIp = MakeBtn("Копировать IP", "#2563eb", () => { Clipboard.SetText(_localIps[0]); Log($"IP {_localIps[0]} скопирован."); });
-            btnNet.Margin = new Thickness(6, 0, 0, 0);
-            DockPanel.SetDock(btnNet, Dock.Right);
-            DockPanel.SetDock(btnCopyIp, Dock.Right);
-            ipRow.Children.Add(btnNet);
-            ipRow.Children.Add(btnCopyIp);
-            infoStack.Children.Add(ipRow);
-
-            _autostartChk = new CheckBox
-            {
-                Content = "🚀 Запускать автоматически при включении ПК (в трей)",
-                IsChecked = IsAutostartEnabled(),
-                Foreground = BrushFromHex("#e2e8f0"),
-                FontWeight = FontWeights.SemiBold
-            };
-            _autostartChk.Click += (_, _) => ToggleAutostartFromUi();
-            infoStack.Children.Add(_autostartChk);
-            infoCard.Child = infoStack;
-            body.Children.Add(infoCard);
-
-            // Quick student card
-            var quickCard = new Border { Background = BrushFromHex("#1e293b"), CornerRadius = new CornerRadius(8), Padding = new Thickness(10), Margin = new Thickness(0, 0, 0, 8) };
-            var qRow = new DockPanel();
-            var btnHk = MakeBtn("⌨️ Клавиши", "#334155", OpenHotkeySettings);
-            DockPanel.SetDock(btnHk, Dock.Right);
-            btnHk.Margin = new Thickness(8, 0, 0, 0);
-            var btnQuick = MakeBtn($"🙋 Связь с учителем / Поднять руку ({_cfg.hotkeys.GetValueOrDefault("open_panel")})", "#d97706", OpenQuickPanel);
-            qRow.Children.Add(btnHk);
-            qRow.Children.Add(btnQuick);
-            quickCard.Child = qRow;
-            body.Children.Add(quickCard);
-
-            // Action buttons
-            var actRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
-            actRow.Children.Add(MakeBtn("📤 Отправить файл учителю", "#16a34a", ChooseAndSendFile, new Thickness(0, 0, 6, 4)));
-            actRow.Children.Add(MakeBtn("🛡️ Открыть порты", "#0284c7", OpenFirewallPorts, new Thickness(0, 0, 6, 4)));
-            actRow.Children.Add(MakeBtn("🔄 Обновить", "#7c3aed", () => Task.Run(() => CheckGithubUpdate(false)), new Thickness(0, 0, 6, 4)));
-            actRow.Children.Add(MakeBtn("📋 Лог", "#334155", () => { Clipboard.SetText(_logBox!.Text); MessageBox.Show("Лог скопирован!"); }));
-            body.Children.Add(actRow);
-
-            DockPanel.SetDock(body, Dock.Top);
-            root.Children.Add(body);
-
-            var logPanel = new DockPanel { Margin = new Thickness(14, 0, 14, 0) };
-            var logLbl = new TextBlock { Text = "Лог событий:", Foreground = BrushFromHex("#94a3b8"), FontSize = 12, Margin = new Thickness(0, 0, 0, 4) };
-            DockPanel.SetDock(logLbl, Dock.Top);
-            logPanel.Children.Add(logLbl);
-            _logBox = new TextBox
-            {
-                Background = BrushFromHex("#020617"), Foreground = BrushFromHex("#e2e8f0"),
-                FontFamily = new FontFamily("Consolas"), FontSize = 11.5,
-                IsReadOnly = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, BorderThickness = new Thickness(0), Padding = new Thickness(8)
-            };
-            logPanel.Children.Add(_logBox);
-            root.Children.Add(logPanel);
-
-            _mainWin.Content = root;
-
-            // Гарантируем создание HWND без показа окна (для глобальных хоткеев в трее)
             _hwnd = new WindowInteropHelper(_mainWin).EnsureHandle();
             HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
             RegisterConfiguredHotkeys();
 
             InitTrayIcon();
-
             if (!startInTray) _mainWin.Show();
 
             _lockTopTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
@@ -358,13 +281,217 @@ namespace StudentAgent
             Task.Run(InternetConnectLoop);
             Task.Run(RelayConnectLoop);
 
-            Log($"{Program.AppShort} C# v{Program.AppVersion} запущен. IP: {string.Join(", ", _localIps)}");
+            Log($"{Program.AppShort} C# v{Program.AppVersion} | IP: {string.Join(", ", _localIps)}");
+            if (_isPermLocked) RunOnUi(() => OpenLockScreen(true));
+        }
 
-            if (_isPermLocked)
+        private static ImageSource? GetAppIconSource()
+        {
+            try
             {
-                Log("Обнаружена постоянная блокировка — экран заблокирован.");
-                RunOnUi(() => OpenLockScreen(true));
+                string? exe = Environment.ProcessPath;
+                if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
+                {
+                    using var ico = SD.Icon.ExtractAssociatedIcon(exe);
+                    if (ico != null) return Imaging.CreateBitmapSourceFromHIcon(ico.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                }
             }
+            catch { }
+            return null;
+        }
+
+        private void ToggleLanguage()
+        {
+            Lang.Current = Lang.Current == "ru" ? "en" : "ru";
+            _cfg.lang = Lang.Current;
+            SaveSettings();
+            if (IsExplorerContextMenuEnabled()) SetExplorerContextMenu(true);
+            BuildMainUi();
+            RebuildTrayMenu();
+        }
+
+        private void BuildMainUi()
+        {
+            _mainWin.Title = $"{Program.AppName} — {Lang.T("RoleStudent")} (v{Program.AppVersion})";
+            var root = new DockPanel();
+
+            var header = new Border { Background = BrushFromHex("#1e293b"), Padding = new Thickness(14, 10, 14, 10) };
+            var hdrGrid = new DockPanel();
+            var langBtn = MakeBtn($"🌐 {Lang.Current.ToUpper()}", "#334155", ToggleLanguage, new Thickness(10, 0, 0, 0));
+            DockPanel.SetDock(langBtn, Dock.Right);
+            _statusBadge = new TextBlock
+            {
+                Text = _adminConnected ? $"{Lang.T("Connected")} ({_adminLabel})" : Lang.T("Waiting"),
+                Foreground = BrushFromHex(_adminConnected ? "#60a5fa" : "#4ade80"),
+                FontSize = 13, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(_statusBadge, Dock.Right);
+            hdrGrid.Children.Add(langBtn);
+            hdrGrid.Children.Add(_statusBadge);
+            hdrGrid.Children.Add(new TextBlock { Text = $"🖥️ {Program.AppName} (v{Program.AppVersion})", FontSize = 15, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
+            header.Child = hdrGrid;
+            DockPanel.SetDock(header, Dock.Top);
+            root.Children.Add(header);
+
+            var footer = new DockPanel { Margin = new Thickness(14, 10, 14, 12) };
+            var btnHide = MakeBtn(Lang.T("HideBtn"), "#334155", HideToTray);
+            var btnExit = MakeBtn(Lang.T("ExitBtn"), "#dc2626", ExitApp);
+            DockPanel.SetDock(btnHide, Dock.Left);
+            DockPanel.SetDock(btnExit, Dock.Right);
+            footer.Children.Add(btnHide);
+            footer.Children.Add(btnExit);
+            footer.Children.Add(new TextBlock());
+            DockPanel.SetDock(footer, Dock.Bottom);
+            root.Children.Add(footer);
+
+            var body = new StackPanel { Margin = new Thickness(14, 10, 14, 0) };
+            var infoCard = new Border { Background = BrushFromHex("#1e293b"), CornerRadius = new CornerRadius(8), Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 8) };
+            var infoStack = new StackPanel();
+            infoStack.Children.Add(new TextBlock { Text = $"{Lang.T("PcName")}: {Environment.MachineName}", Foreground = BrushFromHex("#cbd5e1"), FontSize = 13 });
+            var ipRow = new DockPanel { Margin = new Thickness(0, 6, 0, 6) };
+            ipRow.Children.Add(new TextBlock { Text = $"IP: {string.Join(", ", _localIps)}", Foreground = BrushFromHex("#60a5fa"), FontSize = 14, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
+            var btnNet = MakeBtn(Lang.T("Internet"), "#0284c7", OpenInternetSettings, new Thickness(6, 0, 0, 0));
+            var btnCopyIp = MakeBtn(Lang.T("CopyIp"), "#2563eb", () => { Clipboard.SetText(_localIps[0]); Log($"IP {_localIps[0]} copied."); });
+            DockPanel.SetDock(btnNet, Dock.Right);
+            DockPanel.SetDock(btnCopyIp, Dock.Right);
+            ipRow.Children.Add(btnNet);
+            ipRow.Children.Add(btnCopyIp);
+            infoStack.Children.Add(ipRow);
+
+            _autostartChk = new CheckBox { Content = Lang.T("Autostart"), IsChecked = IsAutostartEnabled(), Foreground = BrushFromHex("#e2e8f0"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 2, 0, 4) };
+            _autostartChk.Click += (_, _) => ToggleAutostartFromUi();
+            infoStack.Children.Add(_autostartChk);
+
+            _ctxMenuChk = new CheckBox { Content = Lang.T("CtxMenuChk"), IsChecked = IsExplorerContextMenuEnabled(), Foreground = BrushFromHex("#e2e8f0"), FontWeight = FontWeights.SemiBold };
+            _ctxMenuChk.Click += (_, _) =>
+            {
+                bool st = _ctxMenuChk.IsChecked == true;
+                if (!SetExplorerContextMenu(st)) _ctxMenuChk.IsChecked = IsExplorerContextMenuEnabled();
+                else Log($"Explorer context menu: {(st ? "ON" : "OFF")}");
+            };
+            infoStack.Children.Add(_ctxMenuChk);
+            infoCard.Child = infoStack;
+            body.Children.Add(infoCard);
+
+            var quickCard = new Border { Background = BrushFromHex("#1e293b"), CornerRadius = new CornerRadius(8), Padding = new Thickness(10), Margin = new Thickness(0, 0, 0, 8) };
+            var qRow = new DockPanel();
+            var btnHk = MakeBtn(Lang.T("HotkeysBtn"), "#334155", OpenHotkeySettings, new Thickness(8, 0, 0, 0));
+            DockPanel.SetDock(btnHk, Dock.Right);
+            qRow.Children.Add(btnHk);
+            qRow.Children.Add(MakeBtn($"{Lang.T("QuickPanelBtn")} ({_cfg.hotkeys.GetValueOrDefault("open_panel")})", "#d97706", OpenQuickPanel));
+            quickCard.Child = qRow;
+            body.Children.Add(quickCard);
+
+            var actRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+            actRow.Children.Add(MakeBtn(Lang.T("SendFileBtn"), "#16a34a", ChooseAndSendFile, new Thickness(0, 0, 6, 4)));
+            actRow.Children.Add(MakeBtn(Lang.T("OpenPortsBtn"), "#0284c7", OpenFirewallPorts, new Thickness(0, 0, 6, 4)));
+            actRow.Children.Add(MakeBtn(Lang.T("UpdateBtn"), "#7c3aed", () => Task.Run(() => CheckGithubUpdate(false)), new Thickness(0, 0, 6, 4)));
+            actRow.Children.Add(MakeBtn(Lang.T("CopyLogBtn"), "#334155", () => Clipboard.SetText(_logBox.Text), new Thickness(0, 0, 6, 4)));
+            body.Children.Add(actRow);
+            DockPanel.SetDock(body, Dock.Top);
+            root.Children.Add(body);
+
+            var logPanel = new DockPanel { Margin = new Thickness(14, 0, 14, 0) };
+            var logLbl = new TextBlock { Text = Lang.T("LogLabel"), Foreground = BrushFromHex("#94a3b8"), FontSize = 12, Margin = new Thickness(0, 0, 0, 4) };
+            DockPanel.SetDock(logLbl, Dock.Top);
+            logPanel.Children.Add(logLbl);
+            _logBox = new TextBox
+            {
+                Background = BrushFromHex("#020617"), Foreground = BrushFromHex("#e2e8f0"),
+                FontFamily = new FontFamily("Consolas"), FontSize = 11.5,
+                IsReadOnly = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                BorderThickness = new Thickness(0), Padding = new Thickness(8),
+                Text = string.Join("", _logHistory)
+            };
+            _logBox.ScrollToEnd();
+            logPanel.Children.Add(_logBox);
+            root.Children.Add(logPanel);
+            _mainWin.Content = root;
+        }
+
+        // ==================== Красивое окно сообщения от учителя ====================
+        private void ShowTeacherMessageWindow(string title, string text)
+        {
+            Native.MessageBeep(0x40);
+            var w = new Window
+            {
+                WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent,
+                Topmost = true, ShowInTaskbar = true, Width = 470, SizeToContent = SizeToContent.Height,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen
+            };
+
+            var card = new Border
+            {
+                Background = BrushFromHex("#0f172a"), BorderBrush = BrushFromHex("#3b82f6"),
+                BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(14), Margin = new Thickness(12),
+                Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 2, Opacity = 0.65, Color = Colors.Black }
+            };
+
+            var sp = new StackPanel();
+            var hdr = new Border { Background = BrushFromHex("#1e293b"), CornerRadius = new CornerRadius(12, 12, 0, 0), Padding = new Thickness(16, 12, 14, 12), Cursor = Cursors.SizeAll };
+            hdr.MouseLeftButtonDown += (_, _) => { try { w.DragMove(); } catch { } };
+            var hDock = new DockPanel();
+            var xBtn = new Button { Content = "✕", Background = Brushes.Transparent, Foreground = BrushFromHex("#94a3b8"), BorderThickness = new Thickness(0), FontSize = 14, FontWeight = FontWeights.Bold, Cursor = Cursors.Hand };
+            xBtn.Click += (_, _) => w.Close();
+            DockPanel.SetDock(xBtn, Dock.Right);
+            hDock.Children.Add(xBtn);
+            hDock.Children.Add(new TextBlock { Text = $"{title}  •  {DateTime.Now:HH:mm}", Foreground = BrushFromHex("#f8fafc"), FontSize = 14, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
+            hdr.Child = hDock;
+            sp.Children.Add(hdr);
+
+            var bodyScroll = new ScrollViewer { MaxHeight = 260, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(18, 16, 18, 14) };
+            bodyScroll.Content = new TextBlock { Text = text, Foreground = BrushFromHex("#f1f5f9"), FontSize = 15.5, TextWrapping = TextWrapping.Wrap, LineHeight = 22 };
+            sp.Children.Add(bodyScroll);
+
+            var btns = new DockPanel { Margin = new Thickness(16, 4, 16, 16) };
+            var okBtn = MakeBtn(Lang.T("MsgOkBtn"), "#16a34a", () => w.Close());
+            var repBtn = MakeBtn(Lang.T("MsgReplyBtn"), "#2563eb", () => { w.Close(); OpenQuickPanel(); }, new Thickness(0, 0, 8, 0));
+            DockPanel.SetDock(okBtn, Dock.Right);
+            DockPanel.SetDock(repBtn, Dock.Right);
+            btns.Children.Add(okBtn);
+            btns.Children.Add(repBtn);
+            btns.Children.Add(new TextBlock());
+            sp.Children.Add(btns);
+
+            w.KeyDown += (_, e) => { if (e.Key is System.Windows.Input.Key.Escape or System.Windows.Input.Key.Enter) w.Close(); };
+            card.Child = sp;
+            w.Content = card;
+            w.Show();
+            w.Activate();
+        }
+
+        // ==================== Контекстное меню Проводника Windows (ПКМ по файлу) ====================
+        private static bool IsExplorerContextMenuEnabled()
+        {
+            try
+            {
+                using var k = Registry.CurrentUser.OpenSubKey(@"Software\Classes\*\shell\CPCManagerSendFile", false);
+                return k != null;
+            }
+            catch { return false; }
+        }
+
+        private static bool SetExplorerContextMenu(bool enable)
+        {
+            try
+            {
+                const string baseKey = @"Software\Classes\*\shell\CPCManagerSendFile";
+                if (enable)
+                {
+                    string exe = Environment.ProcessPath ?? "";
+                    using var k = Registry.CurrentUser.CreateSubKey(baseKey);
+                    k.SetValue("", Lang.Current == "en" ? "📤 Send to Teacher (CPC Manager)" : "📤 Отправить учителю (CPC Manager)");
+                    k.SetValue("Icon", $"\"{exe}\",0");
+                    using var cmd = k.CreateSubKey("command");
+                    cmd.SetValue("", $"\"{exe}\" --send-file \"%1\"");
+                }
+                else
+                {
+                    Registry.CurrentUser.DeleteSubKeyTree(baseKey, false);
+                }
+                return true;
+            }
+            catch { return false; }
         }
 
         // ==================== Вспомогательные UI ====================
@@ -387,11 +514,9 @@ namespace StudentAgent
         private void Log(string msg)
         {
             string line = $"[{DateTime.Now:HH:mm:ss}] {msg}\n";
-            RunOnUi(() =>
-            {
-                _logBox.AppendText(line);
-                _logBox.ScrollToEnd();
-            });
+            _logHistory.Add(line);
+            if (_logHistory.Count > 200) _logHistory.RemoveAt(0);
+            RunOnUi(() => { _logBox.AppendText(line); _logBox.ScrollToEnd(); });
         }
 
         private void ShowToast(string text)
@@ -400,9 +525,9 @@ namespace StudentAgent
             {
                 var w = new Window
                 {
-                    WindowStyle = WindowStyle.None, AllowsTransparency = false, Topmost = true, ShowInTaskbar = false,
-                    Width = 330, Height = 82, Background = BrushFromHex("#1e293b"), ResizeMode = ResizeMode.NoResize,
-                    Left = SystemParameters.WorkArea.Right - 346, Top = SystemParameters.WorkArea.Bottom - 98
+                    WindowStyle = WindowStyle.None, Topmost = true, ShowInTaskbar = false,
+                    Width = 340, Height = 82, Background = BrushFromHex("#1e293b"), ResizeMode = ResizeMode.NoResize,
+                    Left = SystemParameters.WorkArea.Right - 356, Top = SystemParameters.WorkArea.Bottom - 98
                 };
                 var dp = new DockPanel();
                 var bar = new Border { Width = 6, Background = BrushFromHex("#3b82f6") };
@@ -423,17 +548,23 @@ namespace StudentAgent
             _trayIcon = new WinForms.NotifyIcon
             {
                 Text = $"{Program.AppName} (v{Program.AppVersion})",
-                Icon = CreateTrayIcon("#22c55e"),
+                Icon = GetTrayIcon("#22c55e"),
                 Visible = true
             };
-            var menu = new WinForms.ContextMenuStrip();
-            menu.Items.Add("Открыть окно", null, (_, _) => RunOnUi(ShowMainWindow));
-            menu.Items.Add("🙋 Связь с учителем / Поднять руку", null, (_, _) => RunOnUi(OpenQuickPanel));
-            menu.Items.Add("Отправить файл учителю", null, (_, _) => RunOnUi(ChooseAndSendFile));
-            menu.Items.Add("-");
-            menu.Items.Add("Выход", null, (_, _) => RunOnUi(ExitApp));
-            _trayIcon.ContextMenuStrip = menu;
+            RebuildTrayMenu();
             _trayIcon.DoubleClick += (_, _) => RunOnUi(ShowMainWindow);
+        }
+
+        private void RebuildTrayMenu()
+        {
+            if (_trayIcon == null) return;
+            var menu = new WinForms.ContextMenuStrip();
+            menu.Items.Add(Lang.T("TrayOpen"), null, (_, _) => RunOnUi(ShowMainWindow));
+            menu.Items.Add(Lang.T("TrayQuick"), null, (_, _) => RunOnUi(OpenQuickPanel));
+            menu.Items.Add(Lang.T("TraySend"), null, (_, _) => RunOnUi(ChooseAndSendFile));
+            menu.Items.Add("-");
+            menu.Items.Add(Lang.T("TrayExit"), null, (_, _) => RunOnUi(ExitApp));
+            _trayIcon.ContextMenuStrip = menu;
         }
 
         private void UpdateTrayDot()
@@ -442,40 +573,40 @@ namespace StudentAgent
             {
                 if (_trayIcon == null) return;
                 string c = _isLocked ? "#ef4444" : (_adminConnected ? "#3b82f6" : "#22c55e");
-                _trayIcon.Icon = CreateTrayIcon(c);
+                _trayIcon.Icon = GetTrayIcon(c);
             });
         }
 
-        private static SD.Icon CreateTrayIcon(string dotHex)
+        private static SD.Icon GetTrayIcon(string dotHex)
         {
-            using var bmp = new SD.Bitmap(32, 32);
-            using var g = SD.Graphics.FromImage(bmp);
-            g.Clear(SD.Color.Transparent);
-            g.FillRectangle(new SD.SolidBrush(SD.ColorTranslator.FromHtml("#1d4ed8")), 2, 4, 28, 20);
-            g.FillRectangle(new SD.SolidBrush(SD.ColorTranslator.FromHtml("#93c5fd")), 12, 24, 8, 4);
-            g.FillEllipse(new SD.SolidBrush(SD.ColorTranslator.FromHtml(dotHex)), 18, 14, 12, 12);
-            return SD.Icon.FromHandle(bmp.GetHicon());
+            try
+            {
+                string? exe = Environment.ProcessPath;
+                if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
+                {
+                    using var baseIco = SD.Icon.ExtractAssociatedIcon(exe);
+                    if (baseIco != null)
+                    {
+                        using var bmp = baseIco.ToBitmap();
+                        using var g = SD.Graphics.FromImage(bmp);
+                        g.FillEllipse(new SD.SolidBrush(SD.ColorTranslator.FromHtml(dotHex)), bmp.Width - 13, bmp.Height - 13, 12, 12);
+                        return SD.Icon.FromHandle(bmp.GetHicon());
+                    }
+                }
+            }
+            catch { }
+            using var fb = new SD.Bitmap(32, 32);
+            using var fg = SD.Graphics.FromImage(fb);
+            fg.FillEllipse(new SD.SolidBrush(SD.ColorTranslator.FromHtml(dotHex)), 6, 6, 20, 20);
+            return SD.Icon.FromHandle(fb.GetHicon());
         }
 
-        private void HideToTray()
-        {
-            _mainWin.Hide();
-        }
-
-        private void ShowMainWindow()
-        {
-            _mainWin.Show();
-            _mainWin.WindowState = WindowState.Normal;
-            _mainWin.Activate();
-        }
+        private void HideToTray() => _mainWin.Hide();
+        private void ShowMainWindow() { _mainWin.Show(); _mainWin.WindowState = WindowState.Normal; _mainWin.Activate(); }
 
         private void ExitApp()
         {
-            if (_isPermLocked)
-            {
-                MessageBox.Show("Компьютер в постоянной блокировке. Выход невозможен.", Program.AppShort, MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
+            if (_isPermLocked) { MessageBox.Show(Lang.T("ErrPermExit"), Program.AppShort, MessageBoxButton.OK, MessageBoxImage.Warning); return; }
             _running = false;
             UnregisterHotkeys();
             _sessionCts?.Cancel();
@@ -486,23 +617,13 @@ namespace StudentAgent
 
         private static void CleanupLegacyVbs()
         {
-            try
-            {
-                string vbs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "ClassroomPCManager_Student.vbs");
-                if (File.Exists(vbs)) File.Delete(vbs);
-            }
+            try { string v = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "ClassroomPCManager_Student.vbs"); if (File.Exists(v)) File.Delete(v); }
             catch { }
         }
 
-        private static string GetExeCmd() => $"\"{Environment.ProcessPath}\" --tray";
-
         private static bool IsAutostartEnabled()
         {
-            try
-            {
-                using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false);
-                return k?.GetValue("ClassroomPCManager_Student") != null;
-            }
+            try { using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false); return k?.GetValue("ClassroomPCManager_Student") != null; }
             catch { return false; }
         }
 
@@ -512,9 +633,8 @@ namespace StudentAgent
             try
             {
                 using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
-                if (enable) k?.SetValue("ClassroomPCManager_Student", GetExeCmd());
+                if (enable) k?.SetValue("ClassroomPCManager_Student", $"\"{Environment.ProcessPath}\" --tray");
                 else k?.DeleteValue("ClassroomPCManager_Student", false);
-
                 using var ak = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run", true);
                 if (enable) ak?.SetValue("ClassroomPCManager_Student", new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, RegistryValueKind.Binary);
                 else ak?.DeleteValue("ClassroomPCManager_Student", false);
@@ -527,18 +647,13 @@ namespace StudentAgent
         {
             bool target = _autostartChk.IsChecked == true;
             if (!target && _isPermLocked) { _autostartChk.IsChecked = true; return; }
-            if (SetAutostart(target)) Log($"Автозапуск: {(target ? "ВКЛ" : "ВЫКЛ")}");
-            else _autostartChk.IsChecked = IsAutostartEnabled();
+            if (!SetAutostart(target)) _autostartChk.IsChecked = IsAutostartEnabled();
         }
 
-        // ==================== Настройки, Пароли и Реестр ====================
+        // ==================== Настройки и Реестр ====================
         private SettingsModel LoadSettings()
         {
-            try
-            {
-                if (File.Exists(_settingsPath))
-                    return JsonSerializer.Deserialize<SettingsModel>(File.ReadAllText(_settingsPath)) ?? new SettingsModel();
-            }
+            try { if (File.Exists(_settingsPath)) return JsonSerializer.Deserialize<SettingsModel>(File.ReadAllText(_settingsPath)) ?? new SettingsModel(); }
             catch { }
             return new SettingsModel();
         }
@@ -585,36 +700,19 @@ namespace StudentAgent
             _cfg.perm_locked = perm;
             SaveSettings();
             SaveRegistryLockState(perm, _cfg.global_pw_hash, _cfg.pc_pw_hash);
-            if (perm)
-            {
-                SetAutostart(true);
-                RunOnUi(() => _autostartChk.IsChecked = IsAutostartEnabled());
-            }
+            if (perm) { SetAutostart(true); RunOnUi(() => _autostartChk.IsChecked = IsAutostartEnabled()); }
         }
 
-        private static string HashPassword(string pw)
-        {
-            byte[] bytes = SHA256.HashData(Encoding.UTF8.GetBytes("CPC_SALT_v1:" + pw));
-            return Convert.ToHexString(bytes).ToLowerInvariant();
-        }
+        private static string HashPassword(string pw) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("CPC_SALT_v1:" + pw))).ToLowerInvariant();
 
-        // ==================== Глобальные горячие клавиши ====================
+        // ==================== Хоткеи ====================
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (msg == Native.WM_HOTKEY && _hotkeyActions.TryGetValue(wParam.ToInt32(), out string? action))
-            {
-                handled = true;
-                HandleHotkeyAction(action);
-            }
+            if (msg == Native.WM_HOTKEY && _hotkeyActions.TryGetValue(wParam.ToInt32(), out string? action)) { handled = true; HandleHotkeyAction(action); }
             return IntPtr.Zero;
         }
 
-        private void UnregisterHotkeys()
-        {
-            foreach (int id in _hotkeyActions.Keys.ToList())
-                Native.UnregisterHotKey(_hwnd, id);
-            _hotkeyActions.Clear();
-        }
+        private void UnregisterHotkeys() { foreach (int id in _hotkeyActions.Keys.ToList()) Native.UnregisterHotKey(_hwnd, id); _hotkeyActions.Clear(); }
 
         private void RegisterConfiguredHotkeys()
         {
@@ -624,8 +722,7 @@ namespace StudentAgent
             {
                 if (string.IsNullOrWhiteSpace(kv.Value)) continue;
                 var parts = kv.Value.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                uint mods = Native.MOD_NOREPEAT;
-                byte vk = 0;
+                uint mods = Native.MOD_NOREPEAT; byte vk = 0;
                 foreach (var p in parts)
                 {
                     if (p.Equals("Ctrl", StringComparison.OrdinalIgnoreCase)) mods |= Native.MOD_CONTROL;
@@ -633,8 +730,7 @@ namespace StudentAgent
                     else if (p.Equals("Shift", StringComparison.OrdinalIgnoreCase)) mods |= Native.MOD_SHIFT;
                     else if (Native.VkMap.TryGetValue(p, out byte v)) vk = v;
                 }
-                if (vk != 0 && Native.RegisterHotKey(_hwnd, id, mods, vk))
-                    _hotkeyActions[id++] = kv.Key;
+                if (vk != 0 && Native.RegisterHotKey(_hwnd, id, mods, vk)) _hotkeyActions[id++] = kv.Key;
             }
         }
 
@@ -643,8 +739,8 @@ namespace StudentAgent
             if (_isLocked) return;
             if (action == "open_panel") OpenQuickPanel();
             else if (action == "raise_hand") ToggleHandRaise(true);
-            else if (action == "ask_question") SendStudentSignal("question", "У меня вопрос!", true, true);
-            else if (action == "report_problem") SendStudentSignal("problem", "У меня проблема!", true, true);
+            else if (action == "ask_question") SendStudentSignal("question", Lang.T("TxtQuestion"), true, true);
+            else if (action == "report_problem") SendStudentSignal("problem", Lang.T("TxtProblem"), true, true);
         }
 
         // ==================== Экран блокировки ====================
@@ -658,9 +754,8 @@ namespace StudentAgent
             {
                 _lockIconLbl!.Text = _isPermLocked ? "🔐" : "🔒";
                 _lockIconLbl.Foreground = BrushFromHex(_isPermLocked ? "#ef4444" : "#3b82f6");
-                _lockSubLbl!.Text = _isPermLocked
-                    ? "Постоянная блокировка — доступ только с разрешения учителя или по паролю"
-                    : $"{Program.AppName} — Пожалуйста, обратите внимание на преподавателя";
+                _lockTitleLbl!.Text = Lang.T("LockTitle");
+                _lockSubLbl!.Text = _isPermLocked ? Lang.T("LockSubPerm") : Lang.T("LockSubTemp");
                 return;
             }
 
@@ -682,19 +777,16 @@ namespace StudentAgent
             var center = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
             _lockIconLbl = new TextBlock { Text = _isPermLocked ? "🔐" : "🔒", FontSize = 68, Foreground = BrushFromHex(_isPermLocked ? "#ef4444" : "#3b82f6"), HorizontalAlignment = HorizontalAlignment.Center };
             center.Children.Add(_lockIconLbl);
-            center.Children.Add(new TextBlock { Text = "Экран заблокирован администратором", FontSize = 28, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 10, 0, 8), HorizontalAlignment = HorizontalAlignment.Center });
-            _lockSubLbl = new TextBlock
-            {
-                Text = _isPermLocked ? "Постоянная блокировка — доступ только с разрешения учителя или по паролю" : $"{Program.AppName} — Пожалуйста, обратите внимание на преподавателя",
-                FontSize = 15, Foreground = BrushFromHex("#94a3b8"), HorizontalAlignment = HorizontalAlignment.Center
-            };
+            _lockTitleLbl = new TextBlock { Text = Lang.T("LockTitle"), FontSize = 28, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 10, 0, 8), HorizontalAlignment = HorizontalAlignment.Center };
+            center.Children.Add(_lockTitleLbl);
+            _lockSubLbl = new TextBlock { Text = _isPermLocked ? Lang.T("LockSubPerm") : Lang.T("LockSubTemp"), FontSize = 15, Foreground = BrushFromHex("#94a3b8"), HorizontalAlignment = HorizontalAlignment.Center };
             center.Children.Add(_lockSubLbl);
             _lockTimeLbl = new TextBlock { Text = DateTime.Now.ToString("HH:mm:ss"), FontSize = 20, Foreground = BrushFromHex("#64748b"), Margin = new Thickness(0, 16, 0, 14), HorizontalAlignment = HorizontalAlignment.Center };
             center.Children.Add(_lockTimeLbl);
 
-            _lockPwPanel = new StackPanel { Visibility = Visibility.Collapsed, Background = BrushFromHex("#1e293b"), Width = 290, Margin = new Thickness(0, 8, 0, 0) };
+            _lockPwPanel = new StackPanel { Visibility = Visibility.Collapsed, Background = BrushFromHex("#1e293b"), Width = 300, Margin = new Thickness(0, 8, 0, 0) };
             var pwInner = new StackPanel { Margin = new Thickness(16) };
-            pwInner.Children.Add(new TextBlock { Text = "Введите пароль разблокировки:", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
+            pwInner.Children.Add(new TextBlock { Text = Lang.T("LockPwPrompt"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
             _lockPwBox = new PasswordBox { Padding = new Thickness(6), FontSize = 14, Background = BrushFromHex("#0f172a"), Foreground = Brushes.White, BorderThickness = new Thickness(0) };
             _lockErrLbl = new TextBlock { Foreground = BrushFromHex("#f87171"), FontSize = 12, Margin = new Thickness(0, 4, 0, 6) };
             void TryUnlock()
@@ -704,54 +796,35 @@ namespace StudentAgent
                 string h = HashPassword(ent);
                 if ((!string.IsNullOrEmpty(_cfg.pc_pw_hash) && h == _cfg.pc_pw_hash) || (!string.IsNullOrEmpty(_cfg.global_pw_hash) && h == _cfg.global_pw_hash))
                 {
-                    Log("ПК разблокирован локально по паролю.");
-                    PersistLockState(false);
-                    CloseLockScreen();
+                    PersistLockState(false); CloseLockScreen();
                 }
-                else
-                {
-                    _lockErrLbl.Text = "Неверный пароль!";
-                    _lockPwBox.Clear();
-                }
+                else { _lockErrLbl.Text = Lang.T("LockWrongPw"); _lockPwBox.Clear(); }
             }
             _lockPwBox.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) TryUnlock(); };
-            pwInner.Children.Add(_lockPwBox);
-            pwInner.Children.Add(_lockErrLbl);
+            pwInner.Children.Add(_lockPwBox); pwInner.Children.Add(_lockErrLbl);
             var pwBtns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-            pwBtns.Children.Add(MakeBtn("Разблокировать", "#16a34a", TryUnlock, new Thickness(0, 0, 6, 0)));
-            pwBtns.Children.Add(MakeBtn("Скрыть", "#475569", () => _lockPwPanel.Visibility = Visibility.Collapsed));
+            pwBtns.Children.Add(MakeBtn(Lang.T("LockUnlockBtn"), "#16a34a", TryUnlock, new Thickness(0, 0, 6, 0)));
+            pwBtns.Children.Add(MakeBtn(Lang.T("LockHideBtn"), "#475569", () => _lockPwPanel.Visibility = Visibility.Collapsed));
             pwInner.Children.Add(pwBtns);
             _lockPwPanel.Children.Add(pwInner);
 
-            center.Children.Add(MakeBtn("🔑 Разблокировать по паролю", "#1e293b", () =>
+            _lockPwBtn = MakeBtn(Lang.T("LockPwBtn"), "#1e293b", () =>
             {
-                if (string.IsNullOrEmpty(_cfg.pc_pw_hash) && string.IsNullOrEmpty(_cfg.global_pw_hash))
-                    _lockErrLbl.Text = "Локальный пароль не задан учителем.";
+                if (string.IsNullOrEmpty(_cfg.pc_pw_hash) && string.IsNullOrEmpty(_cfg.global_pw_hash)) _lockErrLbl.Text = Lang.T("LockNoPw");
                 _lockPwPanel.Visibility = _lockPwPanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
                 if (_lockPwPanel.Visibility == Visibility.Visible) _lockPwBox.Focus();
-            }));
+            });
+            center.Children.Add(_lockPwBtn);
             center.Children.Add(_lockPwPanel);
 
             var hostGrid = new Grid { Width = SystemParameters.PrimaryScreenWidth, Height = SystemParameters.PrimaryScreenHeight };
             hostGrid.Children.Add(new Border { Child = center, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center });
-            Canvas.SetLeft(hostGrid, -vs.Left);
-            Canvas.SetTop(hostGrid, -vs.Top);
+            Canvas.SetLeft(hostGrid, -vs.Left); Canvas.SetTop(hostGrid, -vs.Top);
             root.Children.Add(hostGrid);
-            _lockWin.Content = root;
-            _lockWin.Show();
-            _lockWin.Activate();
+            _lockWin.Content = root; _lockWin.Show(); _lockWin.Activate();
         }
 
-        private void CloseLockScreen()
-        {
-            _isLocked = false;
-            UpdateTrayDot();
-            if (_lockWin != null)
-            {
-                _lockWin.Close();
-                _lockWin = null;
-            }
-        }
+        private void CloseLockScreen() { _isLocked = false; UpdateTrayDot(); _lockWin?.Close(); _lockWin = null; }
 
         private void KeepLockOnTop()
         {
@@ -761,7 +834,7 @@ namespace StudentAgent
             if (_lockPwPanel?.Visibility != Visibility.Visible) _lockWin.Activate();
         }
 
-        // ==================== Демо окно ====================
+        // ==================== Демо ====================
         private void OpenDemoWindow()
         {
             _inDemo = true;
@@ -774,23 +847,17 @@ namespace StudentAgent
             };
             var dp = new DockPanel();
             var bar = new Border { Background = BrushFromHex("#1d4ed8"), Padding = new Thickness(8, 5, 8, 5) };
-            bar.Child = new TextBlock { Text = $"🔴 {Program.AppName} — Демонстрация экрана преподавателя", Foreground = Brushes.White, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center };
-            DockPanel.SetDock(bar, Dock.Top);
-            dp.Children.Add(bar);
+            bar.Child = new TextBlock { Text = Lang.T("DemoBanner"), Foreground = Brushes.White, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center };
+            DockPanel.SetDock(bar, Dock.Top); dp.Children.Add(bar);
             _demoImage = new Image { Stretch = Stretch.Uniform };
             dp.Children.Add(_demoImage);
-            _demoWin.Content = dp;
-            _demoWin.Show();
+            _demoWin.Content = dp; _demoWin.Show();
         }
 
-        private void CloseDemoWindow()
-        {
-            _inDemo = false;
-            if (_demoWin != null) { _demoWin.Close(); _demoWin = null; _demoImage = null; }
-        }
+        private void CloseDemoWindow() { _inDemo = false; _demoWin?.Close(); _demoWin = null; _demoImage = null; }
 
-        // ==================== Быстрая панель ученика + Хоткеи ====================
-        private void ToggleHandRaise(bool toast) => SendStudentSignal("hand", !_handRaised ? "✋ Поднял(а) руку!" : "Опустил(а) руку", !_handRaised, toast);
+        // ==================== Быстрая панель ученика ====================
+        private void ToggleHandRaise(bool toast) => SendStudentSignal("hand", !_handRaised ? Lang.T("TxtHandUp") : Lang.T("TxtHandDown"), !_handRaised, toast);
 
         private void SendStudentSignal(string kind, string text, bool active, bool toast = false)
         {
@@ -800,15 +867,14 @@ namespace StudentAgent
 
             if (!string.IsNullOrEmpty(text) && kind != "clear")
             {
-                _chatHistory.Add($"[{DateTime.Now:HH:mm}] Вы: {text}");
+                _chatHistory.Add($"[{DateTime.Now:HH:mm}] {text}");
                 if (_chatHistory.Count > 30) _chatHistory.RemoveAt(0);
             }
             RefreshQuickPanelUi();
 
-            if (!_adminConnected || _activeStream == null) { ShowToast("⚠️ Учитель сейчас не подключён."); return; }
+            if (!_adminConnected || _activeStream == null) { ShowToast(Lang.T("ToastNoTeacher")); return; }
             _ = SendPacketAsync(_activeStream, (byte)'M', Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { kind, text, active })));
-            Log($"Отправлено учителю: {(string.IsNullOrEmpty(text) ? kind : text)}");
-            if (toast) ShowToast($"📤 Отправлено учителю:\n{text}");
+            if (toast) ShowToast($"{Lang.T("ToastSent")}\n{text}");
         }
 
         private void OpenQuickPanel()
@@ -818,48 +884,43 @@ namespace StudentAgent
 
             _quickWin = new Window
             {
-                Title = $"🙋 Связь с учителем — {Program.AppShort}",
+                Title = $"{Lang.T("QuickTitle")} — {Program.AppShort}",
                 Width = 480, Height = 510, ResizeMode = ResizeMode.NoResize, Topmost = true,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                Background = BrushFromHex("#0f172a"), Foreground = Brushes.White
+                Background = BrushFromHex("#0f172a"), Foreground = Brushes.White, Icon = GetAppIconSource()
             };
             var dp = new DockPanel();
             var hdr = new Border { Background = BrushFromHex("#1e293b"), Padding = new Thickness(14, 10, 14, 10) };
             var hg = new DockPanel();
-            var hkBtn = MakeBtn("⌨️ Клавиши", "#334155", OpenHotkeySettings);
+            var hkBtn = MakeBtn(Lang.T("HotkeysBtn"), "#334155", OpenHotkeySettings);
             DockPanel.SetDock(hkBtn, Dock.Right);
             hg.Children.Add(hkBtn);
-            hg.Children.Add(new TextBlock { Text = "🙋 Быстрая связь с учителем", FontSize = 14, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
-            hdr.Child = hg;
-            DockPanel.SetDock(hdr, Dock.Top);
-            dp.Children.Add(hdr);
+            hg.Children.Add(new TextBlock { Text = Lang.T("QuickTitle"), FontSize = 14, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
+            hdr.Child = hg; DockPanel.SetDock(hdr, Dock.Top); dp.Children.Add(hdr);
 
             var sendRow = new DockPanel { Margin = new Thickness(14, 8, 14, 12) };
             var msgTb = new TextBox { Background = BrushFromHex("#1e293b"), Foreground = Brushes.White, Padding = new Thickness(8, 6, 8, 6), BorderThickness = new Thickness(0), Margin = new Thickness(0, 0, 8, 0) };
             void DoSend() { string t = msgTb.Text.Trim(); if (!string.IsNullOrEmpty(t)) { msgTb.Clear(); SendStudentSignal("chat", t, true); } }
             msgTb.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) DoSend(); };
-            var sendBtn = MakeBtn("📤 Отправить", "#2563eb", DoSend);
+            var sendBtn = MakeBtn(Lang.T("SendBtn"), "#2563eb", DoSend);
             DockPanel.SetDock(sendBtn, Dock.Right);
-            sendRow.Children.Add(sendBtn);
-            sendRow.Children.Add(msgTb);
-            DockPanel.SetDock(sendRow, Dock.Bottom);
-            dp.Children.Add(sendRow);
+            sendRow.Children.Add(sendBtn); sendRow.Children.Add(msgTb);
+            DockPanel.SetDock(sendRow, Dock.Bottom); dp.Children.Add(sendRow);
 
             var topBody = new StackPanel { Margin = new Thickness(14, 8, 14, 6) };
             _quickStatusLbl = new TextBlock { FontSize = 13, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 8) };
             topBody.Children.Add(_quickStatusLbl);
 
-            var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Rows = 3 };
-            _quickHandBtn = MakeBtn("✋ Поднять руку", "#d97706", () => ToggleHandRaise(false), new Thickness(3));
+            var grid = new UniformGrid { Columns = 2, Rows = 3 };
+            _quickHandBtn = MakeBtn(Lang.T("HandRaise"), "#d97706", () => ToggleHandRaise(false), new Thickness(3));
             grid.Children.Add(_quickHandBtn);
-            grid.Children.Add(MakeBtn("❓ У меня вопрос", "#2563eb", () => SendStudentSignal("question", "У меня вопрос!", true), new Thickness(3)));
-            grid.Children.Add(MakeBtn("⚠️ У меня проблема", "#dc2626", () => SendStudentSignal("problem", "У меня проблема!", true), new Thickness(3)));
-            grid.Children.Add(MakeBtn("✅ Я закончил(а)", "#16a34a", () => SendStudentSignal("done", "Задание выполнено!", true), new Thickness(3)));
-            grid.Children.Add(MakeBtn("🙋 Можно выйти?", "#475569", () => SendStudentSignal("leave", "Можно выйти?", true), new Thickness(3)));
-            grid.Children.Add(MakeBtn("🔄 Сбросить", "#334155", () => SendStudentSignal("clear", "", false), new Thickness(3)));
+            grid.Children.Add(MakeBtn(Lang.T("BtnQuestion"), "#2563eb", () => SendStudentSignal("question", Lang.T("TxtQuestion"), true), new Thickness(3)));
+            grid.Children.Add(MakeBtn(Lang.T("BtnProblem"), "#dc2626", () => SendStudentSignal("problem", Lang.T("TxtProblem"), true), new Thickness(3)));
+            grid.Children.Add(MakeBtn(Lang.T("BtnDone"), "#16a34a", () => SendStudentSignal("done", Lang.T("TxtDone"), true), new Thickness(3)));
+            grid.Children.Add(MakeBtn(Lang.T("BtnLeave"), "#475569", () => SendStudentSignal("leave", Lang.T("TxtLeave"), true), new Thickness(3)));
+            grid.Children.Add(MakeBtn(Lang.T("BtnReset"), "#334155", () => SendStudentSignal("clear", "", false), new Thickness(3)));
             topBody.Children.Add(grid);
-            DockPanel.SetDock(topBody, Dock.Top);
-            dp.Children.Add(topBody);
+            DockPanel.SetDock(topBody, Dock.Top); dp.Children.Add(topBody);
 
             _quickChatBox = new TextBox
             {
@@ -867,9 +928,7 @@ namespace StudentAgent
                 IsReadOnly = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, BorderThickness = new Thickness(0), Padding = new Thickness(8)
             };
             dp.Children.Add(_quickChatBox);
-            _quickWin.Content = dp;
-            _quickWin.Show();
-            msgTb.Focus();
+            _quickWin.Content = dp; _quickWin.Show(); msgTb.Focus();
             RefreshQuickPanelUi();
         }
 
@@ -878,34 +937,21 @@ namespace StudentAgent
             if (_quickWin == null || !_quickWin.IsVisible) return;
             if (_quickStatusLbl != null)
             {
-                if (!_adminConnected) { _quickStatusLbl.Text = "⚪ Учитель не подключён"; _quickStatusLbl.Foreground = BrushFromHex("#94a3b8"); }
-                else if (_handRaised) { _quickStatusLbl.Text = "✋ Рука поднята — ожидайте учителя"; _quickStatusLbl.Foreground = BrushFromHex("#fbbf24"); }
-                else if (!string.IsNullOrEmpty(_currentSignal)) { _quickStatusLbl.Text = $"📣 Активно: {_currentSignal}"; _quickStatusLbl.Foreground = BrushFromHex("#60a5fa"); }
-                else { _quickStatusLbl.Text = "🟢 Подключено к учителю"; _quickStatusLbl.Foreground = BrushFromHex("#4ade80"); }
+                if (!_adminConnected) { _quickStatusLbl.Text = Lang.T("QuickOff"); _quickStatusLbl.Foreground = BrushFromHex("#94a3b8"); }
+                else if (_handRaised) { _quickStatusLbl.Text = Lang.T("QuickHand"); _quickStatusLbl.Foreground = BrushFromHex("#fbbf24"); }
+                else if (!string.IsNullOrEmpty(_currentSignal)) { _quickStatusLbl.Text = $"{Lang.T("QuickActive")} {_currentSignal}"; _quickStatusLbl.Foreground = BrushFromHex("#60a5fa"); }
+                else { _quickStatusLbl.Text = Lang.T("QuickOn"); _quickStatusLbl.Foreground = BrushFromHex("#4ade80"); }
             }
-            if (_quickHandBtn != null)
-                _quickHandBtn.Content = _handRaised ? "👇 Опустить руку" : "✋ Поднять руку";
-            if (_quickChatBox != null)
-            {
-                _quickChatBox.Text = string.Join("\n", _chatHistory);
-                _quickChatBox.ScrollToEnd();
-            }
+            if (_quickHandBtn != null) _quickHandBtn.Content = _handRaised ? Lang.T("HandLower") : Lang.T("HandRaise");
+            if (_quickChatBox != null) { _quickChatBox.Text = string.Join("\n", _chatHistory); _quickChatBox.ScrollToEnd(); }
         }
 
         private void OpenHotkeySettings()
         {
-            var win = new Window { Title = "⌨️ Горячие клавиши", Width = 480, Height = 320, Topmost = true, Background = BrushFromHex("#0f172a"), Foreground = Brushes.White, WindowStartupLocation = WindowStartupLocation.CenterScreen };
+            var win = new Window { Title = Lang.T("HkTitle"), Width = 500, Height = 330, Topmost = true, Background = BrushFromHex("#0f172a"), Foreground = Brushes.White, WindowStartupLocation = WindowStartupLocation.CenterScreen };
             var sp = new StackPanel { Margin = new Thickness(16) };
-            sp.Children.Add(new TextBlock { Text = "Настройка глобальных клавиш (нажмите на поле и нажмите комбинацию):", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 10) });
-
-            var map = new Dictionary<string, string>
-            {
-                ["open_panel"] = "Открыть окно связи с учителем",
-                ["raise_hand"] = "Поднять / опустить руку",
-                ["ask_question"] = "Быстро: У меня вопрос",
-                ["report_problem"] = "Быстро: У меня проблема"
-            };
-
+            sp.Children.Add(new TextBlock { Text = Lang.T("HkDesc"), FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 10), TextWrapping = TextWrapping.Wrap });
+            var map = new Dictionary<string, string> { ["open_panel"] = Lang.T("HkOpenPanel"), ["raise_hand"] = Lang.T("HkRaiseHand"), ["ask_question"] = Lang.T("HkQuestion"), ["report_problem"] = Lang.T("HkProblem") };
             foreach (var kv in map)
             {
                 var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
@@ -922,55 +968,42 @@ namespace StudentAgent
                     if (mods.HasFlag(System.Windows.Input.ModifierKeys.Shift)) parts.Add("Shift");
                     parts.Add(k.ToString());
                     string combo = string.Join("+", parts);
-                    _cfg.hotkeys[kv.Key] = combo;
-                    tb.Text = combo;
-                    SaveSettings();
-                    RegisterConfiguredHotkeys();
+                    _cfg.hotkeys[kv.Key] = combo; tb.Text = combo; SaveSettings(); RegisterConfiguredHotkeys();
                 };
                 var clr = MakeBtn("✕", "#475569", () => { _cfg.hotkeys[kv.Key] = ""; tb.Text = ""; SaveSettings(); RegisterConfiguredHotkeys(); }, new Thickness(4, 0, 0, 0));
-                DockPanel.SetDock(clr, Dock.Right);
-                DockPanel.SetDock(tb, Dock.Right);
-                row.Children.Add(clr);
-                row.Children.Add(tb);
+                DockPanel.SetDock(clr, Dock.Right); DockPanel.SetDock(tb, Dock.Right);
+                row.Children.Add(clr); row.Children.Add(tb);
                 row.Children.Add(new TextBlock { Text = kv.Value, VerticalAlignment = VerticalAlignment.Center });
                 sp.Children.Add(row);
             }
-            sp.Children.Add(MakeBtn("Готово", "#16a34a", () => win.Close(), new Thickness(0, 14, 0, 0)));
-            win.Content = sp;
-            win.ShowDialog();
+            sp.Children.Add(MakeBtn(Lang.T("DoneBtn"), "#16a34a", () => win.Close(), new Thickness(0, 14, 0, 0)));
+            win.Content = sp; win.ShowDialog();
         }
 
-        // ==================== Окно интернета ====================
         private void OpenInternetSettings()
         {
-            var win = new Window { Title = "🌐 Интернет", Width = 470, Height = 360, ResizeMode = ResizeMode.NoResize, Background = BrushFromHex("#0f172a"), Foreground = Brushes.White, WindowStartupLocation = WindowStartupLocation.CenterScreen };
+            var win = new Window { Title = Lang.T("NetTitle"), Width = 470, Height = 365, ResizeMode = ResizeMode.NoResize, Background = BrushFromHex("#0f172a"), Foreground = Brushes.White, WindowStartupLocation = WindowStartupLocation.CenterScreen };
             var sp = new StackPanel { Margin = new Thickness(16) };
             TextBox AddField(string lbl, string val)
             {
                 sp.Children.Add(new TextBlock { Text = lbl, Foreground = BrushFromHex("#cbd5e1"), Margin = new Thickness(0, 6, 0, 2) });
                 var tb = new TextBox { Text = val, Background = BrushFromHex("#1e293b"), Foreground = Brushes.White, Padding = new Thickness(6), BorderThickness = new Thickness(0) };
-                sp.Children.Add(tb);
-                return tb;
+                sp.Children.Add(tb); return tb;
             }
-            var eDir = AddField("1) Прямой адрес учителя (IP:55557):", _cfg.direct_teacher);
-            var eRel = AddField("2) ИЛИ Relay-сервер (host:55558):", _cfg.relay_server);
-            var eRoom = AddField("ID класса (для Relay):", _cfg.relay_room);
-            var eSec = AddField("Ключ доступа / пароль комнаты:", _cfg.net_secret);
-            sp.Children.Add(MakeBtn("💾 Сохранить", "#16a34a", () =>
+            var eDir = AddField(Lang.T("NetDirect"), _cfg.direct_teacher);
+            var eRel = AddField(Lang.T("NetRelay"), _cfg.relay_server);
+            var eRoom = AddField(Lang.T("NetRoom"), _cfg.relay_room);
+            var eSec = AddField(Lang.T("NetSecret"), _cfg.net_secret);
+            sp.Children.Add(MakeBtn(Lang.T("SaveBtn"), "#16a34a", () =>
             {
-                _cfg.direct_teacher = eDir.Text.Trim();
-                _cfg.relay_server = eRel.Text.Trim();
+                _cfg.direct_teacher = eDir.Text.Trim(); _cfg.relay_server = eRel.Text.Trim();
                 _cfg.relay_room = string.IsNullOrWhiteSpace(eRoom.Text) ? "class1" : eRoom.Text.Trim();
-                _cfg.net_secret = eSec.Text.Trim();
-                SaveSettings();
-                Log("Сетевые настройки интернета сохранены.");
-                win.Close();
+                _cfg.net_secret = eSec.Text.Trim(); SaveSettings(); win.Close();
             }, new Thickness(0, 14, 0, 0)));
-            win.Content = sp;
-            win.ShowDialog();
+            win.Content = sp; win.ShowDialog();
         }
 
-        // ==================== Сетевые циклы (LAN + Интернет + Relay) ====================
+        // ==================== Сетевые циклы ====================
         private async Task UdpDiscoveryLoop()
         {
             using var udp = new UdpClient(Program.UdpPort);
@@ -982,6 +1015,15 @@ namespace StudentAgent
                     string txt = Encoding.UTF8.GetString(res.Buffer);
                     if (txt == "LANSCHOOL_SHOW" && IPAddress.IsLoopback(res.RemoteEndPoint.Address))
                         RunOnUi(ShowMainWindow);
+                    else if (txt.StartsWith("LANSCHOOL_SENDFILE|") && IPAddress.IsLoopback(res.RemoteEndPoint.Address))
+                    {
+                        string fp = txt["LANSCHOOL_SENDFILE|".Length..];
+                        if (File.Exists(fp))
+                        {
+                            if (_adminConnected) _ = Task.Run(() => SendFileToAdmin(fp, false));
+                            else ShowToast(Lang.T("ToastNoTeacher"));
+                        }
+                    }
                     else if (txt == "LANSCHOOL_DISCOVER")
                     {
                         byte[] info = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { name = Environment.MachineName, uid = _cfg.uid, locked = _isLocked, perm_locked = _isPermLocked }));
@@ -1014,14 +1056,7 @@ namespace StudentAgent
         {
             if (_reverseTrying || _adminConnected) return;
             _reverseTrying = true;
-            try
-            {
-                await Task.Delay(700);
-                if (_adminConnected || !_running) return;
-                var c = new TcpClient { NoDelay = true };
-                await c.ConnectAsync(ip, Program.TeacherRevPort);
-                StartSession(c, ip);
-            }
+            try { await Task.Delay(700); if (_adminConnected || !_running) return; var c = new TcpClient { NoDelay = true }; await c.ConnectAsync(ip, Program.TeacherRevPort); StartSession(c, ip); }
             catch { }
             finally { _reverseTrying = false; }
         }
@@ -1029,16 +1064,10 @@ namespace StudentAgent
         private async Task TcpServerLoop()
         {
             var srv = new TcpListener(IPAddress.Any, Program.TcpPort);
-            try { srv.Start(); Log($"TCP сервер готов на порту {Program.TcpPort}."); }
-            catch (Exception ex) { Log($"Ошибка TCP: {ex.Message}"); return; }
+            try { srv.Start(); } catch { return; }
             while (_running)
             {
-                try
-                {
-                    var c = await srv.AcceptTcpClientAsync();
-                    c.NoDelay = true;
-                    StartSession(c, ((IPEndPoint)c.Client.RemoteEndPoint!).Address.ToString());
-                }
+                try { var c = await srv.AcceptTcpClientAsync(); c.NoDelay = true; StartSession(c, ((IPEndPoint)c.Client.RemoteEndPoint!).Address.ToString()); }
                 catch { await Task.Delay(200); }
             }
         }
@@ -1052,10 +1081,8 @@ namespace StudentAgent
                 try
                 {
                     var parts = _cfg.direct_teacher.Split(':');
-                    string host = parts[0];
-                    int port = parts.Length > 1 && int.TryParse(parts[1], out int p) ? p : Program.TeacherRevPort;
-                    var c = new TcpClient { NoDelay = true };
-                    await c.ConnectAsync(host, port);
+                    string host = parts[0]; int port = parts.Length > 1 && int.TryParse(parts[1], out int p) ? p : Program.TeacherRevPort;
+                    var c = new TcpClient { NoDelay = true }; await c.ConnectAsync(host, port);
                     StartSession(c, $"{host}:{port}");
                 }
                 catch { }
@@ -1071,41 +1098,30 @@ namespace StudentAgent
                 try
                 {
                     var parts = _cfg.relay_server.Split(':');
-                    string host = parts[0];
-                    int port = parts.Length > 1 && int.TryParse(parts[1], out int p) ? p : 55558;
-                    var c = new TcpClient { NoDelay = true };
-                    await c.ConnectAsync(host, port);
+                    string host = parts[0]; int port = parts.Length > 1 && int.TryParse(parts[1], out int p) ? p : 55558;
+                    var c = new TcpClient { NoDelay = true }; await c.ConnectAsync(host, port);
                     var ns = c.GetStream();
-                    string hello = JsonSerializer.Serialize(new { role = "student", room = _cfg.relay_room, secret = _cfg.net_secret, uid = _cfg.uid, name = Environment.MachineName, ip = _localIps[0] }) + "\n";
-                    await ns.WriteAsync(Encoding.UTF8.GetBytes(hello));
+                    await ns.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { role = "student", room = _cfg.relay_room, secret = _cfg.net_secret, uid = _cfg.uid, name = Environment.MachineName, ip = _localIps[0] }) + "\n"));
                     using var sr = new StreamReader(ns, Encoding.UTF8, false, 1024, true);
                     string? l1 = await sr.ReadLineAsync();
                     if (l1 == null || !JsonDocument.Parse(l1).RootElement.GetProperty("ok").GetBoolean()) { c.Close(); continue; }
-                    string? l2 = await sr.ReadLineAsync(); // {"go": true}
-                    if (l2 == null) { c.Close(); continue; }
+                    if (await sr.ReadLineAsync() == null) { c.Close(); continue; }
                     StartSession(c, $"Relay({host})");
                 }
                 catch { }
             }
         }
 
-        // ==================== Активная сессия с учителем ====================
         private void StartSession(TcpClient client, string adminLabel)
         {
-            _sessionCts?.Cancel();
-            _activeClient?.Close();
-
+            _sessionCts?.Cancel(); _activeClient?.Close();
             var cts = new CancellationTokenSource();
-            _sessionCts = cts;
-            _activeClient = client;
-            _activeStream = client.GetStream();
-            _adminConnected = true;
+            _sessionCts = cts; _activeClient = client; _activeStream = client.GetStream();
+            _adminConnected = true; _adminLabel = adminLabel;
             _streamMaxW = 960; _streamQual = 74; _streamDelayMs = 85;
-
-            Log($"Подключился администратор: {adminLabel}");
-            RunOnUi(() => { _statusBadge.Text = $"🔵 Подключён ({adminLabel})"; _statusBadge.Foreground = BrushFromHex("#60a5fa"); RefreshQuickPanelUi(); });
+            Log($"Connected: {adminLabel}");
+            RunOnUi(() => { _statusBadge.Text = $"{Lang.T("Connected")} ({adminLabel})"; _statusBadge.Foreground = BrushFromHex("#60a5fa"); RefreshQuickPanelUi(); });
             UpdateTrayDot();
-
             _ = Task.Run(() => SessionLoop(client, _activeStream, adminLabel, cts.Token));
         }
 
@@ -1118,8 +1134,7 @@ namespace StudentAgent
                 {
                     foreach (var cmd in inputQueue.GetConsumingEnumerable(ct))
                     {
-                        var act = cmd.GetProperty("cmd").GetString();
-                        var cur = cmd;
+                        var act = cmd.GetProperty("cmd").GetString(); var cur = cmd;
                         if (act == "move")
                         {
                             while (inputQueue.TryTake(out var next))
@@ -1134,17 +1149,18 @@ namespace StudentAgent
                 catch { }
             }, ct);
 
-            // Hello
             try
             {
-                byte[] hello = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
-                {
-                    name = Environment.MachineName, uid = _cfg.uid, local_ip = _localIps[0],
-                    locked = _isLocked, perm_locked = _isPermLocked, secret = _cfg.net_secret
-                }));
+                byte[] hello = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { name = Environment.MachineName, uid = _cfg.uid, local_ip = _localIps[0], locked = _isLocked, perm_locked = _isPermLocked, secret = _cfg.net_secret }));
                 await SendPacketAsync(ns, (byte)'H', hello);
             }
             catch { }
+
+            if (!string.IsNullOrEmpty(_pendingCliFile) && File.Exists(_pendingCliFile))
+            {
+                string fp = _pendingCliFile; _pendingCliFile = null;
+                _ = Task.Run(() => SendFileToAdmin(fp, false), ct);
+            }
 
             _ = Task.Run(() => StreamScreenLoop(ns, ct), ct);
 
@@ -1159,25 +1175,17 @@ namespace StudentAgent
                         using var doc = JsonDocument.Parse(payload);
                         var root = doc.RootElement.Clone();
                         string? act = root.GetProperty("cmd").GetString();
-                        if (act is "move" or "mouse_down" or "mouse_up" or "click" or "scroll" or "key")
-                            inputQueue.Add(root, ct);
-                        else
-                            HandleCommand(root, ns);
+                        if (act is "move" or "mouse_down" or "mouse_up" or "click" or "scroll" or "key") inputQueue.Add(root, ct);
+                        else HandleCommand(root, ns);
                     }
-                    else if (ptype == (byte)'D')
+                    else if (ptype == (byte)'D' && _inDemo && _demoImage != null)
                     {
-                        if (_inDemo && _demoImage != null)
-                        {
-                            using var ms = new MemoryStream(payload);
-                            var bi = new BitmapImage();
-                            bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.StreamSource = ms; bi.EndInit(); bi.Freeze();
-                            RunOnUi(() => { if (_demoImage != null) _demoImage.Source = bi; });
-                        }
+                        using var ms = new MemoryStream(payload);
+                        var bi = new BitmapImage();
+                        bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.StreamSource = ms; bi.EndInit(); bi.Freeze();
+                        RunOnUi(() => { if (_demoImage != null) _demoImage.Source = bi; });
                     }
-                    else if (ptype == (byte)'T')
-                    {
-                        ReceiveFile(payload);
-                    }
+                    else if (ptype == (byte)'T') ReceiveFile(payload);
                 }
             }
             catch { }
@@ -1186,19 +1194,9 @@ namespace StudentAgent
                 inputQueue.CompleteAdding();
                 if (_activeClient == client)
                 {
-                    _adminConnected = false;
-                    _activeClient = null;
-                    _activeStream = null;
-                    RunOnUi(() =>
-                    {
-                        CloseDemoWindow();
-                        if (!_isPermLocked) CloseLockScreen();
-                        _statusBadge.Text = "🟢 Ожидание";
-                        _statusBadge.Foreground = BrushFromHex("#4ade80");
-                        RefreshQuickPanelUi();
-                    });
+                    _adminConnected = false; _activeClient = null; _activeStream = null;
+                    RunOnUi(() => { CloseDemoWindow(); if (!_isPermLocked) CloseLockScreen(); _statusBadge.Text = Lang.T("Waiting"); _statusBadge.Foreground = BrushFromHex("#4ade80"); RefreshQuickPanelUi(); });
                     UpdateTrayDot();
-                    Log($"Администратор {adminLabel} отключился.");
                 }
                 try { client.Close(); } catch { }
             }
@@ -1207,9 +1205,7 @@ namespace StudentAgent
         private async Task StreamScreenLoop(NetworkStream ns, CancellationToken ct)
         {
             var jpegCodec = SDI.ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == SDI.ImageFormat.Jpeg.Guid);
-            int lastHash = 0;
-            long lastSentTick = 0;
-
+            int lastHash = 0; long lastSentTick = 0;
             while (!ct.IsCancellationRequested && _running)
             {
                 if (_inDemo) { await Task.Delay(250, ct); continue; }
@@ -1219,24 +1215,14 @@ namespace StudentAgent
                     var bounds = WinForms.Screen.PrimaryScreen!.Bounds;
                     _monBounds = bounds;
                     using var bmp = new SD.Bitmap(bounds.Width, bounds.Height, SDI.PixelFormat.Format24bppRgb);
-                    using (var g = SD.Graphics.FromImage(bmp))
-                    {
-                        g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size);
-                        DrawCursor(g, bounds.Left, bounds.Top);
-                    }
-
+                    using (var g = SD.Graphics.FromImage(bmp)) { g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size); DrawCursor(g, bounds.Left, bounds.Top); }
                     int curHash = QuickFrameHash(bmp);
                     long now = Environment.TickCount64;
                     if (curHash != lastHash || now - lastSentTick > 600)
                     {
-                        lastHash = curHash;
-                        lastSentTick = now;
-
+                        lastHash = curHash; lastSentTick = now;
                         int maxW = _streamMaxW;
-                        using var outBmp = bmp.Width > maxW
-                            ? new SD.Bitmap(bmp, new SD.Size(maxW, (int)(bmp.Height * ((double)maxW / bmp.Width))))
-                            : bmp;
-
+                        using var outBmp = bmp.Width > maxW ? new SD.Bitmap(bmp, new SD.Size(maxW, (int)(bmp.Height * ((double)maxW / bmp.Width)))) : bmp;
                         using var ms = new MemoryStream();
                         using var ep = new SDI.EncoderParameters(1);
                         ep.Param[0] = new SDI.EncoderParameter(SDI.Encoder.Quality, (long)_streamQual);
@@ -1245,25 +1231,20 @@ namespace StudentAgent
                     }
                 }
                 catch { break; }
-
                 int wait = _streamDelayMs - (int)sw.ElapsedMilliseconds;
                 if (wait > 2) await Task.Delay(wait, ct);
             }
         }
 
-        private static int QuickFrameHash(SD.Bitmap bmp)
+        private static unsafe int QuickFrameHash(SD.Bitmap bmp)
         {
             var data = bmp.LockBits(new SD.Rectangle(0, 0, bmp.Width, bmp.Height), SDI.ImageLockMode.ReadOnly, SDI.PixelFormat.Format24bppRgb);
             try
             {
                 int hash = 17;
-                unsafe
-                {
-                    byte* p = (byte*)data.Scan0;
-                    int total = Math.Abs(data.Stride) * bmp.Height;
-                    for (int i = 0; i < total; i += 257)
-                        hash = hash * 31 + p[i];
-                }
+                byte* p = (byte*)data.Scan0;
+                int total = Math.Abs(data.Stride) * bmp.Height;
+                for (int i = 0; i < total; i += 257) hash = hash * 31 + p[i];
                 return hash;
             }
             finally { bmp.UnlockBits(data); }
@@ -1292,54 +1273,31 @@ namespace StudentAgent
                 string? act = cmd.GetProperty("cmd").GetString();
                 if (act == "move")
                 {
-                    int tx = _monBounds.Left + (int)(cmd.GetProperty("x").GetDouble() * _monBounds.Width);
-                    int ty = _monBounds.Top + (int)(cmd.GetProperty("y").GetDouble() * _monBounds.Height);
-                    Native.SetCursorPos(tx, ty);
+                    Native.SetCursorPos(_monBounds.Left + (int)(cmd.GetProperty("x").GetDouble() * _monBounds.Width), _monBounds.Top + (int)(cmd.GetProperty("y").GetDouble() * _monBounds.Height));
                 }
                 else if (act is "mouse_down" or "mouse_up")
                 {
-                    int tx = _monBounds.Left + (int)(cmd.GetProperty("x").GetDouble() * _monBounds.Width);
-                    int ty = _monBounds.Top + (int)(cmd.GetProperty("y").GetDouble() * _monBounds.Height);
+                    Native.SetCursorPos(_monBounds.Left + (int)(cmd.GetProperty("x").GetDouble() * _monBounds.Width), _monBounds.Top + (int)(cmd.GetProperty("y").GetDouble() * _monBounds.Height));
                     string btn = cmd.GetProperty("btn").GetString() ?? "left";
-                    Native.SetCursorPos(tx, ty);
                     uint flag = (btn, act) switch
                     {
-                        ("left", "mouse_down") => 0x0002,
-                        ("left", "mouse_up") => 0x0004,
-                        ("right", "mouse_down") => 0x0008,
-                        ("right", "mouse_up") => 0x0010,
-                        ("middle", "mouse_down") => 0x0020,
-                        ("middle", "mouse_up") => 0x0040,
-                        _ => 0
+                        ("left", "mouse_down") => 0x0002, ("left", "mouse_up") => 0x0004,
+                        ("right", "mouse_down") => 0x0008, ("right", "mouse_up") => 0x0010,
+                        ("middle", "mouse_down") => 0x0020, ("middle", "mouse_up") => 0x0040, _ => 0
                     };
                     if (flag != 0) Native.mouse_event(flag, 0, 0, 0, UIntPtr.Zero);
                 }
-                else if (act == "scroll")
-                {
-                    Native.mouse_event(0x0800, 0, 0, cmd.GetProperty("delta").GetInt32(), UIntPtr.Zero);
-                }
+                else if (act == "scroll") Native.mouse_event(0x0800, 0, 0, cmd.GetProperty("delta").GetInt32(), UIntPtr.Zero);
                 else if (act == "key")
                 {
-                    string ks = cmd.GetProperty("keysym").GetString() ?? "";
-                    string ch = cmd.GetProperty("char").GetString() ?? "";
+                    string ks = cmd.GetProperty("keysym").GetString() ?? "", ch = cmd.GetProperty("char").GetString() ?? "";
                     int kc = cmd.TryGetProperty("keycode", out var kcEl) ? kcEl.GetInt32() : 0;
                     bool ctrl = cmd.TryGetProperty("ctrl", out var cEl) && cEl.GetBoolean();
                     bool alt = cmd.TryGetProperty("alt", out var aEl) && aEl.GetBoolean();
                     bool shift = cmd.TryGetProperty("shift", out var sEl) && sEl.GetBoolean();
-
-                    if (ctrl || alt)
-                    {
-                        byte vk = Native.VkMap.TryGetValue(ks, out byte v) ? v : (kc is >= 32 and <= 126 ? (byte)kc : (byte)0);
-                        if (vk != 0) Native.SendVk(vk, ctrl, alt, shift);
-                    }
-                    else if (Native.VkMap.TryGetValue(ks, out byte spVk) && (ks.Length > 1))
-                    {
-                        Native.SendVk(spVk, false, false, shift);
-                    }
-                    else if (ch.Length == 1 && !char.IsControl(ch[0]))
-                    {
-                        Native.SendUnicodeChar(ch[0]);
-                    }
+                    if (ctrl || alt) { byte vk = Native.VkMap.TryGetValue(ks, out byte v) ? v : (kc is >= 32 and <= 126 ? (byte)kc : (byte)0); if (vk != 0) Native.SendVk(vk, ctrl, alt, shift); }
+                    else if (Native.VkMap.TryGetValue(ks, out byte spVk) && ks.Length > 1) Native.SendVk(spVk, false, false, shift);
+                    else if (ch.Length == 1 && !char.IsControl(ch[0])) Native.SendUnicodeChar(ch[0]);
                 }
             }
             catch { }
@@ -1351,16 +1309,11 @@ namespace StudentAgent
             if (act == "msg")
             {
                 string txt = cmd.GetProperty("text").GetString() ?? "";
-                string title = cmd.TryGetProperty("title", out var t) ? t.GetString() ?? Program.AppName : Program.AppName;
-                _chatHistory.Add($"[{DateTime.Now:HH:mm}] Учитель: {txt}");
-                RunOnUi(() => { RefreshQuickPanelUi(); MessageBox.Show(txt, title, MessageBoxButton.OK, MessageBoxImage.Information, MessageBoxResult.OK, MessageBoxOptions.DefaultDesktopOnly); });
+                string title = cmd.TryGetProperty("title", out var t) ? t.GetString() ?? Lang.T("MsgTeacherHdr") : Lang.T("MsgTeacherHdr");
+                _chatHistory.Add($"[{DateTime.Now:HH:mm}] {txt}");
+                RunOnUi(() => { RefreshQuickPanelUi(); ShowTeacherMessageWindow(title, txt); });
             }
-            else if (act == "clear_hand")
-            {
-                _handRaised = false; _currentSignal = "";
-                RunOnUi(RefreshQuickPanelUi);
-                ShowToast("✓ Учитель принял ваш сигнал.");
-            }
+            else if (act == "clear_hand") { _handRaised = false; _currentSignal = ""; RunOnUi(RefreshQuickPanelUi); ShowToast(Lang.T("ToastAccepted")); }
             else if (act == "sync_passwords")
             {
                 string gh = cmd.TryGetProperty("global_pw_hash", out var gEl) ? gEl.GetString() ?? "" : _cfg.global_pw_hash;
@@ -1379,11 +1332,7 @@ namespace StudentAgent
             else if (act == "unlock")
             {
                 bool onlyTemp = cmd.TryGetProperty("only_temp", out var o) && o.GetBoolean();
-                if (!(onlyTemp && _isPermLocked))
-                {
-                    PersistLockState(false);
-                    RunOnUi(CloseLockScreen);
-                }
+                if (!(onlyTemp && _isPermLocked)) { PersistLockState(false); RunOnUi(CloseLockScreen); }
             }
             else if (act == "demo_start") RunOnUi(OpenDemoWindow);
             else if (act == "demo_stop") RunOnUi(CloseDemoWindow);
@@ -1391,44 +1340,25 @@ namespace StudentAgent
             {
                 bool high = cmd.TryGetProperty("high", out var h) && h.GetBoolean();
                 if (high) { _streamMaxW = 1440; _streamQual = 78; _streamDelayMs = 30; }
-                else if (cmd.TryGetProperty("max_w", out var mw))
-                {
-                    _streamMaxW = mw.GetInt32();
-                    _streamQual = cmd.TryGetProperty("qual", out var q) ? q.GetInt32() : 74;
-                    _streamDelayMs = cmd.TryGetProperty("dt", out var dt) ? dt.GetInt32() : 80;
-                }
+                else if (cmd.TryGetProperty("max_w", out var mw)) { _streamMaxW = mw.GetInt32(); _streamQual = cmd.TryGetProperty("qual", out var q) ? q.GetInt32() : 74; _streamDelayMs = cmd.TryGetProperty("dt", out var dt) ? dt.GetInt32() : 80; }
                 else { _streamMaxW = 960; _streamQual = 72; _streamDelayMs = 85; }
             }
             else if (act == "take_screenshot") _ = Task.Run(() => SendHdScreenshot(ns));
             else if (act == "list_dir") _ = Task.Run(() => SendDirListing(cmd.GetProperty("path").GetString() ?? "__DESKTOP__", ns));
-            else if (act == "get_file")
-            {
-                string f = cmd.GetProperty("path").GetString() ?? "";
-                if (File.Exists(f)) _ = Task.Run(() => SendFileToAdmin(f, true));
-            }
+            else if (act == "get_file") { string f = cmd.GetProperty("path").GetString() ?? ""; if (File.Exists(f)) _ = Task.Run(() => SendFileToAdmin(f, true)); }
             else if (act == "url") Process.Start(new ProcessStartInfo(cmd.GetProperty("url").GetString() ?? "") { UseShellExecute = true });
             else if (act == "run") Process.Start(new ProcessStartInfo("cmd.exe", $"/c start \"\" \"{cmd.GetProperty("target").GetString()}\"") { CreateNoWindow = true });
-            else if (act == "power")
-            {
-                string mode = cmd.GetProperty("mode").GetString() ?? "";
-                string arg = mode == "shutdown" ? "/s /t 5" : mode == "reboot" ? "/r /t 5" : "/l";
-                Process.Start(new ProcessStartInfo("shutdown", arg) { CreateNoWindow = true });
-            }
-            else if (act == "paste_text")
-            {
-                string txt = cmd.GetProperty("text").GetString() ?? "";
-                RunOnUi(() => { Clipboard.SetText(txt); Native.SendVk((byte)'V', ctrl: true); });
-            }
+            else if (act == "power") { string mode = cmd.GetProperty("mode").GetString() ?? ""; Process.Start(new ProcessStartInfo("shutdown", mode == "shutdown" ? "/s /t 5" : mode == "reboot" ? "/r /t 5" : "/l") { CreateNoWindow = true }); }
+            else if (act == "paste_text") { string txt = cmd.GetProperty("text").GetString() ?? ""; RunOnUi(() => { Clipboard.SetText(txt); Native.SendVk((byte)'V', ctrl: true); }); }
             else if (act == "update_github") _ = Task.Run(() => CheckGithubUpdate(true));
         }
 
-        // ==================== Файлы, Скриншоты, Брандмауэр, Обновления ====================
+        // ==================== Файлы, Скрины, Порты, Обновление ====================
         private void ChooseAndSendFile()
         {
-            if (!_adminConnected) { MessageBox.Show("Учитель не подключён."); return; }
+            if (!_adminConnected) { ShowToast(Lang.T("ToastNoTeacher")); return; }
             var dlg = new WinForms.OpenFileDialog();
-            if (dlg.ShowDialog() == WinForms.DialogResult.OK)
-                _ = Task.Run(() => SendFileToAdmin(dlg.FileName, false));
+            if (dlg.ShowDialog() == WinForms.DialogResult.OK) _ = Task.Run(() => SendFileToAdmin(dlg.FileName, false));
         }
 
         private async Task SendFileToAdmin(string path, bool requested)
@@ -1440,13 +1370,12 @@ namespace StudentAgent
                 byte[] meta = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { name = Path.GetFileName(path), requested }));
                 byte[] pkt = new byte[4 + meta.Length + raw.Length];
                 BitConverter.GetBytes(IPAddress.HostToNetworkOrder(meta.Length)).CopyTo(pkt, 0);
-                meta.CopyTo(pkt, 4);
-                raw.CopyTo(pkt, 4 + meta.Length);
+                meta.CopyTo(pkt, 4); raw.CopyTo(pkt, 4 + meta.Length);
                 await SendPacketAsync(_activeStream, (byte)'U', pkt);
-                Log($"Отправлен файл: {Path.GetFileName(path)}");
-                if (!requested) ShowToast($"📤 Файл отправлен:\n{Path.GetFileName(path)}");
+                Log($"Sent file: {Path.GetFileName(path)}");
+                if (!requested) ShowToast($"{Lang.T("ToastFileSent")}\n{Path.GetFileName(path)}");
             }
-            catch (Exception ex) { Log($"Ошибка отправки файла: {ex.Message}"); }
+            catch (Exception ex) { Log($"Send error: {ex.Message}"); }
         }
 
         private void ReceiveFile(byte[] payload)
@@ -1461,11 +1390,10 @@ namespace StudentAgent
                 Directory.CreateDirectory(dir);
                 string dst = Path.Combine(dir, fname);
                 using (var fs = File.Create(dst)) fs.Write(payload, 4 + hlen, payload.Length - 4 - hlen);
-                Log($"Получен файл: {fname}");
-                ShowToast($"📁 Получен файл:\n{fname}");
+                ShowToast($"{Lang.T("ToastFileRecv")}\n{fname}");
                 if (open) Process.Start(new ProcessStartInfo(dst) { UseShellExecute = true });
             }
-            catch (Exception ex) { Log($"Ошибка файла: {ex.Message}"); }
+            catch { }
         }
 
         private async Task SendHdScreenshot(NetworkStream ns)
@@ -1479,22 +1407,17 @@ namespace StudentAgent
             ep.Param[0] = new SDI.EncoderParameter(SDI.Encoder.Quality, 95L);
             bmp.Save(ms, codec, ep);
             await SendPacketAsync(ns, (byte)'S', ms.ToArray());
-            Log("Отправлен HD-скриншот.");
         }
 
         private async Task SendDirListing(string req, NetworkStream ns)
         {
-            var items = new List<object>();
-            string resolved = req; string? err = null;
+            var items = new List<object>(); string resolved = req; string? err = null;
             try
             {
                 if (req == "__DESKTOP__") resolved = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
                 else if (req == "__DOWNLOADS__") resolved = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
                 else if (req == "__DOCS__") resolved = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-                else if (req == "__DRIVES__")
-                {
-                    foreach (var d in DriveInfo.GetDrives()) items.Add(new { name = d.Name, dir = true, size = 0L });
-                }
+                else if (req == "__DRIVES__") foreach (var d in DriveInfo.GetDrives()) items.Add(new { name = d.Name, dir = true, size = 0L });
                 if (resolved != "__DRIVES__")
                 {
                     foreach (var d in Directory.GetDirectories(resolved)) items.Add(new { name = Path.GetFileName(d), dir = true, size = 0L });
@@ -1511,8 +1434,8 @@ namespace StudentAgent
             string cmds = $"/c netsh advfirewall firewall add rule name=\"CPC_Student_TCP\" dir=in action=allow protocol=TCP localport={Program.TcpPort} profile=any & " +
                           $"netsh advfirewall firewall add rule name=\"CPC_Student_UDP\" dir=in action=allow protocol=UDP localport={Program.UdpPort} profile=any & " +
                           $"netsh advfirewall firewall add rule name=\"CPC_Student_App\" dir=in action=allow program=\"{exe}\" profile=any";
-            try { Process.Start(new ProcessStartInfo("cmd.exe", cmds) { Verb = "runas", UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden }); Log("Порты открыты."); }
-            catch (Exception ex) { Log($"Ошибка: {ex.Message}"); }
+            try { Process.Start(new ProcessStartInfo("cmd.exe", cmds) { Verb = "runas", UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden }); Log("Firewall updated."); }
+            catch (Exception ex) { Log($"Firewall error: {ex.Message}"); }
         }
 
         private async Task CheckGithubUpdate(bool silent)
@@ -1524,9 +1447,9 @@ namespace StudentAgent
                 string json = await http.GetStringAsync($"https://api.github.com/repos/{_cfg.github_repo}/releases/latest");
                 using var doc = JsonDocument.Parse(json);
                 string tag = doc.RootElement.GetProperty("tag_name").GetString()?.TrimStart('v', 'V') ?? "0.0.0";
-                if (Version.TryParse(tag, out var vNew) && Version.TryParse(Program.AppVersion, out var vCur) && vNew <= vCur)
+                if (Version.TryParse(tag, out var vn) && Version.TryParse(Program.AppVersion, out var vc) && vn <= vc)
                 {
-                    if (!silent) RunOnUi(() => MessageBox.Show($"У вас актуальная версия ({Program.AppVersion})."));
+                    if (!silent) RunOnUi(() => MessageBox.Show($"{Lang.T("UpdLatest")} (v{Program.AppVersion})."));
                     return;
                 }
                 string? url = null;
@@ -1534,11 +1457,10 @@ namespace StudentAgent
                     if (a.GetProperty("name").GetString()?.Equals("student_agent.exe", StringComparison.OrdinalIgnoreCase) == true)
                         url = a.GetProperty("browser_download_url").GetString();
                 if (url == null) return;
-                if (silent || MessageBox.Show($"Доступна версия {tag}. Обновить?", "Обновление", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
+                if (silent || MessageBox.Show(string.Format(Lang.T("UpdAvail"), tag), Program.AppShort, MessageBoxButton.YesNo) == MessageBoxResult.Yes)
                 {
                     byte[] data = await http.GetByteArrayAsync(url);
-                    string cur = Environment.ProcessPath!;
-                    string nxt = Path.Combine(_dataDir, "student_new.exe");
+                    string cur = Environment.ProcessPath!, nxt = Path.Combine(_dataDir, "student_new.exe");
                     await File.WriteAllBytesAsync(nxt, data);
                     string bat = Path.Combine(Path.GetTempPath(), "upd_cpc_s.bat");
                     File.WriteAllText(bat, $"@echo off\n:l\nping -n 2 127.0.0.1 >nul\nmove /Y \"{nxt}\" \"{cur}\" >nul 2>&1\nif errorlevel 1 goto l\nstart \"\" \"{cur}\" {(silent ? "--tray" : "")}\ndel \"%~f0\"\n");
@@ -1546,21 +1468,16 @@ namespace StudentAgent
                     Environment.Exit(0);
                 }
             }
-            catch (Exception ex) { Log($"Ошибка обновления: {ex.Message}"); }
+            catch (Exception ex) { Log($"Update error: {ex.Message}"); }
         }
 
-        // ==================== Работа с пакетами и IP ====================
         private async Task SendPacketAsync(NetworkStream ns, byte ptype, byte[] data)
         {
             byte[] header = new byte[5];
             BitConverter.GetBytes(IPAddress.HostToNetworkOrder(data.Length + 1)).CopyTo(header, 0);
             header[4] = ptype;
             await _sendLock.WaitAsync();
-            try
-            {
-                await ns.WriteAsync(header);
-                if (data.Length > 0) await ns.WriteAsync(data);
-            }
+            try { await ns.WriteAsync(header); if (data.Length > 0) await ns.WriteAsync(data); }
             finally { _sendLock.Release(); }
         }
 
@@ -1576,26 +1493,15 @@ namespace StudentAgent
 
         private static async Task<byte[]> ReadExactAsync(NetworkStream ns, int n, CancellationToken ct)
         {
-            byte[] buf = new byte[n];
-            int read = 0;
-            while (read < n)
-            {
-                int r = await ns.ReadAsync(buf.AsMemory(read, n - read), ct);
-                if (r == 0) return Array.Empty<byte>();
-                read += r;
-            }
+            byte[] buf = new byte[n]; int read = 0;
+            while (read < n) { int r = await ns.ReadAsync(buf.AsMemory(read, n - read), ct); if (r == 0) return Array.Empty<byte>(); read += r; }
             return buf;
         }
 
         private static string[] GetLocalIps()
         {
             var list = new List<string>();
-            try
-            {
-                foreach (var a in Dns.GetHostEntry(Dns.GetHostName()).AddressList)
-                    if (a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a))
-                        list.Add(a.ToString());
-            }
+            try { foreach (var a in Dns.GetHostEntry(Dns.GetHostName()).AddressList) if (a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a)) list.Add(a.ToString()); }
             catch { }
             return list.Count > 0 ? list.ToArray() : new[] { "127.0.0.1" };
         }
